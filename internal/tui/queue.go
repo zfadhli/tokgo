@@ -14,13 +14,13 @@ import (
 )
 
 // queue is the poll queue popup: every target waiting for its next check, in
-// the order the pool will reach them.
+// the order they are due.
 type queue struct {
 	top int // first visible row, for a run too long to fit
 }
 
 // openQueue puts the poll queue over the finished frame. The popup reads the
-// pool, so with no run in flight there is no schedule to show.
+// run, so with no run in flight there is no schedule to show.
 func (m *Model) openQueue() {
 	if m.ctrl == nil {
 		m.warn("no run in flight")
@@ -34,8 +34,8 @@ func (m *Model) openQueue() {
 
 func (m *Model) closeQueue() { m.queue = nil }
 
-// queued is the targets the pool still has to check, in the order it will reach
-// them. A target never polled yet is due as soon as the pool hands it a turn,
+// queued is the targets the run still has to check, in the order they are due.
+// A target never polled yet is due at once,
 // so a zero due time sorts ahead of every real one.
 func (m *Model) queued() []target {
 	out := make([]target, 0, len(m.targets))
@@ -145,7 +145,7 @@ func (m *Model) queueOverlay(base []string, w, h int) []string {
 	return splice(base, w, h, left, top, pw, boxRender(inner, pw))
 }
 
-// queueHead is the popup title: the queue length, the pool cadence, how many
+// queueHead is the popup title: the queue length, the poll cadence, how many
 // targets are recording meanwhile, and a cue for each way the body scrolls.
 func (m *Model) queueHead(n int) string {
 	head := titleStyle.Render("queue") + fmt.Sprintf(" %d · poll %s", n, ui.Duration(m.runPoll))
@@ -162,7 +162,7 @@ func (m *Model) queueHead(n int) string {
 }
 
 // recording is how many targets are capturing right now, the count the header
-// shows and the popup repeats while the pool waits on the rest.
+// shows and the popup repeats while the queue waits on the rest.
 func (m *Model) recording() int {
 	n := 0
 	for _, t := range m.targets {
@@ -213,7 +213,7 @@ func (m *Model) queueRow(t target, cw int) string {
 }
 
 // queueWhen is the time of the next check: how long the target still waits, and
-// the wall clock the pool gets to it. A target with no due time yet is due at
+// the wall clock of the check. A target with no due time yet is due at
 // once, and one whose turn already passed reads due instead of a negative. The
 // clock is empty when there is no due time to name.
 func (m *Model) queueWhen(t target) (gap, clock string) {

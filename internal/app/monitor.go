@@ -137,10 +137,7 @@ func (r *Runner) supervise(ctx context.Context, users []string, work func(contex
 	r.multi = false
 	r.registered = 0
 	r.fails = 0
-	r.pool = newPool(r.cfg.PollInterval)
-	p := r.pool
 	r.mu.Unlock()
-	go p.serve(ctx)
 
 	seen := make(map[string]struct{}, len(users))
 	for _, user := range users {
@@ -166,7 +163,6 @@ func (r *Runner) supervise(ctx context.Context, users []string, work func(contex
 	r.tasks = nil
 	r.errs = nil
 	r.idle = nil
-	r.pool = nil
 	r.mu.Unlock()
 
 	if multi {

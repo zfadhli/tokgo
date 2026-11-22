@@ -255,7 +255,7 @@ func TestSettingsCommands(t *testing.T) {
 }
 
 // TestIntervalTakesSeconds pins the unit: /interval reads seconds and renders
-// the pool flag, so the value the command validated is the value the run gets.
+// the poll flag, so the value the command validated is the value the run gets.
 func TestIntervalTakesSeconds(t *testing.T) {
 	m := newModel()
 	submit(m, "/interval 20")
@@ -852,7 +852,7 @@ func TestWaitingCountdownRenews(t *testing.T) {
 }
 
 // TestWaitingCountsDownToTheNextPoll proves the row counts to its own due time
-// and clamps at zero while the pool turn is late, falling back to the pool tick
+// and clamps at zero while the check is late, falling back to the run tick
 // before the first due time has arrived.
 func TestWaitingCountsDownToTheNextPoll(t *testing.T) {
 	m := newModel()
@@ -860,7 +860,7 @@ func TestWaitingCountsDownToTheNextPoll(t *testing.T) {
 
 	m.applyStatus(app.Status{User: "a", Phase: app.PhaseWaiting})
 	if got := m.timer(m.targets[0]); got != "-00:15" {
-		t.Fatalf("no due time must fall back to the pool tick: %q", got)
+		t.Fatalf("no due time must fall back to the run tick: %q", got)
 	}
 
 	m.applyStatus(app.Status{User: "a", Phase: app.PhaseWaiting, Next: m.now.Add(8 * time.Second)})
@@ -973,7 +973,7 @@ func TestLayoutFitsTheTerminal(t *testing.T) {
 			}
 			return m
 		}},
-		{"waiting pool", func() *Model {
+		{"waiting rows", func() *Model {
 			m := newModel()
 			m.ctrl = &fakeCtrl{}
 			m.started = m.now
@@ -2435,8 +2435,8 @@ func TestPickerTogglesAutostart(t *testing.T) {
 	}
 }
 
-// queueTarget is one row for the poll queue tests: a phase and the time the
-// pool will check it next, if it has one yet.
+// queueTarget is one row for the poll queue tests: a phase and the time it is
+// due to be checked next, if it has one yet.
 func queueTarget(user string, phase app.Phase, next time.Time) target {
 	return target{user: user, label: statusLabel(user), phase: phase, next: next}
 }
@@ -2453,8 +2453,8 @@ func queueModel(rows ...target) *Model {
 	return m
 }
 
-// TestQueueOrdersByDueTime pins the order the pool reaches the rows in: never
-// polled comes first, then the earliest due time.
+// TestQueueOrdersByDueTime pins the order rows are reached in: never polled
+// comes first, then the earliest due time.
 func TestQueueOrdersByDueTime(t *testing.T) {
 	m := queueModel(
 		queueTarget("delta", app.PhaseWaiting, queueClock().Add(30*time.Second)),
@@ -2531,7 +2531,7 @@ func TestQueueCountdownClamps(t *testing.T) {
 	}
 }
 
-// TestQueueNeedsARun proves the popup refuses to open with no pool to read.
+// TestQueueNeedsARun proves the popup refuses to open with no run to read.
 func TestQueueNeedsARun(t *testing.T) {
 	m := newModel()
 	m.openQueue()
@@ -2544,7 +2544,7 @@ func TestQueueNeedsARun(t *testing.T) {
 }
 
 // TestQueueClosesWithTheRun proves a finished run cannot leave the popup over a
-// dead pool.
+// run that is gone.
 func TestQueueClosesWithTheRun(t *testing.T) {
 	m := queueModel(queueTarget("alpha", app.PhaseWaiting, queueClock().Add(12*time.Second)))
 	m.openQueue()

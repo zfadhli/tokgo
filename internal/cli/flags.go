@@ -41,7 +41,7 @@ func bind(fs *pflag.FlagSet) *flags {
 	fs.StringVar(&f.roomID, "room_id", "", "TikTok room id")
 	fs.BoolVar(&f.once, "once", false, "record a single attempt instead of waiting for the account to go live")
 	fs.IntVar(&f.interval, "automatic_interval", 3, "legacy: minutes between liveness checks, overrides -poll_interval")
-	fs.IntVar(&f.poll, "poll_interval", 15, "seconds between liveness polls, shared by every target")
+	fs.IntVar(&f.poll, "poll_interval", 15, "seconds between liveness checks of one target")
 	fs.StringVar(&f.proxy, "proxy", "", "proxy url for requests")
 	fs.StringVarP(&f.output, "output", "o", "", "directory for recordings")
 	fs.IntVar(&f.duration, "duration", 0, "recording length cap in minutes, 0 means no cap")
@@ -84,7 +84,7 @@ func (f *flags) parsed() (Parsed, error) {
 
 	poll := time.Duration(f.poll) * time.Second
 	// The legacy flag keeps its meaning for scripts that pass it: a minute gap
-	// per poll, which becomes the pool tick. An explicit -poll_interval wins.
+	// between two checks of one target. An explicit -poll_interval wins.
 	// Both the cobra command and the TUI's Parse go through here, so the rule
 	// holds whichever entry point set the flags.
 	if f.fs.Changed("automatic_interval") && !f.fs.Changed("poll_interval") {

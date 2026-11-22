@@ -85,8 +85,9 @@ func header(cfg config.Config, users []string) {
 	fmt.Println()
 }
 
-// pollGap is the pool tick the run uses. The legacy minute knob is the fallback
-// for a config built without the new field, so old callers keep their meaning.
+// pollGap is the cadence one target polls at. The legacy minute knob is the
+// fallback for a config built without the new field, so old callers keep their
+// meaning.
 func pollGap(cfg config.Config) time.Duration {
 	switch {
 	case cfg.PollInterval > 0:

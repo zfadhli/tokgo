@@ -120,7 +120,7 @@ func TestParse(t *testing.T) {
 			wantErr: "-automatic_interval must be at least 1 minute",
 		},
 		{
-			name: "legacy automatic interval becomes the pool tick",
+			name: "legacy automatic interval becomes the poll interval",
 			args: []string{"-user", "x", "-automatic_interval", "2"},
 			want: want(config.Config{
 				User:              "x",

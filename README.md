@@ -68,7 +68,7 @@ and motion: a spinner prints once as `o recording..` and the tags stay plain.
 | `-user <NAMES>`, `-u` | Username(s), comma separated, `@` optional |
 | `-room_id <ID>` | Numeric room id, bypasses username resolution |
 | `-once` | Record a single attempt instead of waiting for the account to go live |
-| `-poll_interval <SEC>` | Seconds between liveness polls, shared by every target (default 15, minimum 1) |
+| `-poll_interval <SEC>` | Seconds between liveness checks of one target (default 15, minimum 1) |
 | `-automatic_interval <MIN>` | Legacy: minutes between liveness polls; overrides `-poll_interval` when passed |
 | `-duration <MINUTES>` | Total capture budget per session, 0 for no cap |
 | `-output <DIR>`, `-o` | Output directory (default: current directory) |
@@ -85,16 +85,26 @@ usernames record concurrently in whichever mode is selected.
 
 ## Modes
 
-By default the run keeps one poll in flight at a time, from a pool of every
-target, at most one poll per `-poll_interval` seconds (15 by default). The rate
-therefore does not grow with the number of targets: fifty names cost the same
-requests per minute as one. A target that stays offline backs off after each
-missed check, from one tick to fifteen minutes, so a pool of mostly dark names
-is nearly free; a target that just streamed is checked again at once. Each check
-is two lookups, a room id and a room status.
+By default every target owns a timer: it is checked for liveness every
+`-poll_interval` seconds (15 by default) until a stream starts, records it, then
+waits again. Two targets are checked twice per interval and fifty are checked
+fifty times, so the request rate grows with the saved list rather than being
+paced by one shared clock.
 
-That fifteen minute ceiling bounds detection latency when an account goes live,
-so lower `-poll_interval` to catch the first minutes of a stream at the price of
+A target that stays offline backs off: after each missed check the gap doubles,
+from one tick up to a hard ten minute ceiling. A target that just streamed is
+checked again at once. Jitter keeps targets that started together from staying
+in lockstep, and it only ever shortens the wait, so ten minutes is a ceiling and
+not a floor: an account dark for days is checked about twelve times an hour.
+Each check is two lookups, a room id and a room status.
+
+Fifty dark names at steady state cost about 600 requests an hour, six checks per
+name times two requests, against about 2000 an hour from the old three minute
+per-target timer. What the shared pacer got wrong is that detection latency
+depends on each target's own backoff, never on how many other names are saved.
+
+The ten minute ceiling bounds detection latency when an account goes live, so
+lower `-poll_interval` to catch the first minutes of a stream at the price of
 more requests.
 
 A recording lasts until the stream ends, the room goes offline, `-duration` is
@@ -115,8 +125,8 @@ tokgo tui
 One screen, like a terminal assistant: the targets in three columns, idle, polling
 and live, the runner's log under them, an input line pinned to the bottom, and
 every command typed where the cursor is. Nothing switches screens. While targets
-wait, the header names the pool cadence and how many rows are queued for the next
-check, and each waiting row counts down to its own poll.
+wait, the header names the cadence they poll at and how many of them are waiting,
+and each waiting row counts down to its own due time.
 
 ```text
 tokgo 0.3.1 · monitor           ● 1 recording · 3 targets · poll 15s · 1 waiting · 00:12
@@ -163,7 +173,7 @@ names are added to it. `ctrl+d` removes the selection from the saved list,
 and `esc` closes the popup without touching the run.
 
 `/queue` or `ctrl+o` opens the poll queue as a popup: every target still waiting
-for its liveness check, in the order the pool will reach it, with the next check
+for its liveness check, sorted by the time it is due, with the next check
 counted down and its wall clock beside it. The count and the poll interval sit in
 the header, so a long queue is one screen instead of a column of countdowns.
 `pgup`/`pgdown` scroll it, and `esc` closes it without touching the run.

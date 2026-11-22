@@ -32,7 +32,7 @@ const maxLogLines = 2000
 // does not fire every liveness lookup from one address at once.
 const autoStagger = 10 * time.Second
 
-// defaultPoll is the pool tick the flags default to, in seconds. The screen
+// defaultPoll is the poll cadence the flags default to, in seconds. The screen
 // keeps the same default, so a saved file with no knob and a bare launch agree.
 const defaultPoll = 15
 
@@ -71,7 +71,7 @@ type target struct {
 type settings struct {
 	once     bool
 	duration int
-	poll     int // seconds between liveness polls, the pool tick
+	poll     int // seconds between liveness polls of one target
 	output   string
 	proxy    string
 	telegram bool
@@ -116,7 +116,7 @@ type Model struct {
 	logs         []logLine
 	started      time.Time
 	ended        time.Time
-	runPoll      time.Duration // the in-flight run's pool tick, not next-run settings
+	runPoll      time.Duration // the in-flight run's per-target cadence, not next-run settings
 	finishing    bool
 	quitAfter    bool // a quit is waiting for the run to remux and return
 	result       error
@@ -246,7 +246,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.ctx = nil
 		m.users = nil
 		m.finishing = false
-		// A finished run closes the queue too: the popup outlives the pool it
+		// A finished run closes the queue too: the popup outlives the run it
 		// reads, so it must not be left showing a schedule nobody keeps.
 		m.queue = nil
 		if m.quitAfter {
@@ -409,7 +409,7 @@ func (m *Model) launch(names []string) error {
 	m.now = now
 	m.runPoll = cfg.PollInterval
 	if m.runPoll <= 0 {
-		// An unset tick is the pool's own default, so the row countdown and the
+		// An unset tick falls back to the default, so the row countdown and the
 		// header agree with the runner instead of reading zero seconds.
 		m.runPoll = defaultPoll * time.Second
 	}
@@ -840,7 +840,7 @@ var commands = []command{
 	{"autostart", "<name> [off]", "start this target when tokgo tui opens, off to stop that"},
 	{"start", "<name|all>", "start one saved target, or every saved target 10s apart"},
 	{"pick", "", "choose saved targets in a popup, space marks · enter starts"},
-	{"queue", "", "who the pool will check next, and when"},
+	{"queue", "", "the targets waiting for a check, and when"},
 	{"restart", "<name>", "stop one target, let it remux, then start it again"},
 	{"remove", "<name>", "take one target off the saved list"},
 	{"drop", "<name>", "stop one target, keep it in the list"},
