@@ -73,6 +73,20 @@ func key(s string) tea.KeyMsg {
 		return tea.KeyMsg{Type: tea.KeyPgDown}
 	case "ctrl+c":
 		return tea.KeyMsg{Type: tea.KeyCtrlC}
+	case "ctrl+p":
+		return tea.KeyMsg{Type: tea.KeyCtrlP}
+	case "ctrl+a":
+		return tea.KeyMsg{Type: tea.KeyCtrlA}
+	case "ctrl+x":
+		return tea.KeyMsg{Type: tea.KeyCtrlX}
+	case "ctrl+d":
+		return tea.KeyMsg{Type: tea.KeyCtrlD}
+	case "ctrl+t":
+		return tea.KeyMsg{Type: tea.KeyCtrlT}
+	case "home":
+		return tea.KeyMsg{Type: tea.KeyHome}
+	case "end":
+		return tea.KeyMsg{Type: tea.KeyEnd}
 	default:
 		return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}
 	}
@@ -2171,5 +2185,223 @@ func TestStopCompletesNames(t *testing.T) {
 	got := m.candidates("/stop ")
 	if !slices.Equal(got, []string{"/stop all", "/stop alpha"}) {
 		t.Fatalf("candidates = %q", got)
+	}
+}
+
+// TestPickerFilters narrows the rows and the header count as the filter is
+// typed, keeping the saved order.
+func TestPickerFilters(t *testing.T) {
+	m := newModel()
+	m.list = savedList("alpha", "beta", "alpine", "gamma")
+	m.syncRows()
+
+	submit(m, "/pick")
+	if m.pick == nil {
+		t.Fatal("/pick must open the picker")
+	}
+	if got := m.picked(); !slices.Equal(got, []string{"alpha", "beta", "alpine", "gamma"}) {
+		t.Fatalf("empty filter rows = %q, want the whole list", got)
+	}
+	if v := m.View(); !strings.Contains(v, "targets 4 · 0 marked") {
+		t.Fatalf("header must count every saved target:\n%s", v)
+	}
+
+	for _, r := range "al" {
+		m.Update(key(string(r)))
+	}
+	if got := m.picked(); !slices.Equal(got, []string{"alpha", "alpine"}) {
+		t.Fatalf("filtered rows = %q, want [alpha alpine]", got)
+	}
+	v := m.View()
+	for _, want := range []string{"targets 2 · 0 marked", `filter "al"`} {
+		if !strings.Contains(v, want) {
+			t.Fatalf("header missing %q:\n%s", want, v)
+		}
+	}
+}
+
+// TestPickerMarksAndStarts proves space marks rows across filter edits and
+// enter starts exactly the marks, in the saved order.
+func TestPickerMarksAndStarts(t *testing.T) {
+	m := newModel()
+	m.userPath = filepath.Join(t.TempDir(), "targets.txt")
+	ctrl := &fakeCtrl{}
+	m.makeRunner = func(config.Config, telegram.Config) controller { return ctrl }
+	m.list = savedList("alpha", "beta", "gamma", "delta")
+	m.syncRows()
+
+	m.openPicker()
+	m.Update(key("down"))
+	m.Update(key(" "))
+	if !m.pick.marked["beta"] {
+		t.Fatalf("space must mark the cursor row: %v", m.pick.marked)
+	}
+	for _, r := range "del" {
+		m.Update(key(string(r)))
+	}
+	m.Update(key(" "))
+	if !m.pick.marked["delta"] {
+		t.Fatalf("marks must survive a filter edit: %v", m.pick.marked)
+	}
+	_, cmd := m.Update(key("enter"))
+	if m.pick != nil {
+		t.Fatal("enter must close the picker")
+	}
+	if !slices.Equal(m.users, []string{"beta", "delta"}) {
+		t.Fatalf("run users = %q, want the marked names in list order", m.users)
+	}
+	if cmd == nil {
+		t.Fatal("enter must start the run")
+	}
+}
+
+// TestPickerStartsCursorRow proves an unmarked picker starts only the row under
+// the cursor.
+func TestPickerStartsCursorRow(t *testing.T) {
+	m := newModel()
+	m.userPath = filepath.Join(t.TempDir(), "targets.txt")
+	ctrl := &fakeCtrl{}
+	m.makeRunner = func(config.Config, telegram.Config) controller { return ctrl }
+	m.list = savedList("alpha", "beta", "gamma")
+	m.syncRows()
+
+	m.openPicker()
+	m.Update(key("down"))
+	m.Update(key("down"))
+	m.Update(key("enter"))
+	if !slices.Equal(m.users, []string{"gamma"}) {
+		t.Fatalf("run users = %q, want the cursor row only", m.users)
+	}
+}
+
+// TestPickerEscapeKeepsTheRun pins the rule: closing the popup never stops the
+// run underneath it.
+func TestPickerEscapeKeepsTheRun(t *testing.T) {
+	m := newModel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.ctrl = &fakeCtrl{}
+	m.ctx, m.cancel = ctx, cancel
+
+	m.openPicker()
+	m.Update(key("esc"))
+	if m.pick != nil {
+		t.Fatal("esc must close the picker")
+	}
+	if m.ctrl == nil || m.finishing || ctx.Err() != nil {
+		t.Fatal("esc in the picker must not touch the run")
+	}
+
+	m.openPicker()
+	m.Update(key("ctrl+c"))
+	if m.pick != nil {
+		t.Fatal("ctrl+c must close the picker")
+	}
+	if m.ctrl == nil || m.finishing || ctx.Err() != nil {
+		t.Fatal("ctrl+c in the picker must not stop the run")
+	}
+}
+
+// TestPickerCursorClamps walks both ends and keeps the cursor row inside the
+// popup with more targets than rows.
+func TestPickerCursorClamps(t *testing.T) {
+	m := newModel()
+	m.width, m.height = 80, 24
+	users := make([]string, 40)
+	for i := range users {
+		users[i] = fmt.Sprintf("user%02d", i)
+	}
+	m.list = savedList(users...)
+	m.syncRows()
+	m.openPicker()
+
+	m.Update(key("up"))
+	if m.pick.cur != 0 {
+		t.Fatalf("up at the top = %d, want 0", m.pick.cur)
+	}
+	m.Update(key("end"))
+	if m.pick.cur != 39 {
+		t.Fatalf("end = %d, want the last row 39", m.pick.cur)
+	}
+	m.Update(key("down"))
+	if m.pick.cur != 39 {
+		t.Fatalf("down at the end = %d, want 39", m.pick.cur)
+	}
+	if v := m.View(); !strings.Contains(v, "user39") {
+		t.Fatalf("the cursor row must be on screen:\n%s", v)
+	}
+	if m.pick.top != 23 {
+		t.Fatalf("top = %d, want 23 so the cursor row is visible", m.pick.top)
+	}
+	m.Update(key("pgup"))
+	if m.pick.cur != 22 {
+		t.Fatalf("pgup = %d, want one page back", m.pick.cur)
+	}
+	m.Update(key("home"))
+	m.View()
+	if m.pick.cur != 0 || m.pick.top != 0 {
+		t.Fatalf("home = cur %d top %d, want 0 0", m.pick.cur, m.pick.top)
+	}
+}
+
+// TestOverlayFitsTheFrame pins the compositor: exactly h lines, none wider
+// than w, whatever the popup and the saved list do.
+func TestOverlayFitsTheFrame(t *testing.T) {
+	for _, tc := range []struct{ w, h int }{{90, 24}, {40, 12}, {20, 8}} {
+		for _, n := range []int{0, 40} {
+			t.Run(fmt.Sprintf("%dx%d/%d", tc.w, tc.h, n), func(t *testing.T) {
+				m := newModel()
+				m.width, m.height = tc.w, tc.h
+				users := make([]string, n)
+				for i := range users {
+					users[i] = fmt.Sprintf("user%02d", i)
+				}
+				m.list = savedList(users...)
+				m.syncRows()
+				m.openPicker()
+
+				v := m.View()
+				lines := strings.Split(v, "\n")
+				if len(lines) != tc.h {
+					t.Fatalf("%d lines, want %d\n%s", len(lines), tc.h, v)
+				}
+				for i, line := range lines {
+					if got := lipgloss.Width(line); got > tc.w {
+						t.Fatalf("line %d is %d wide, want <= %d\n%s", i+1, got, tc.w, v)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestPickerRemove takes the marks off the saved list and persists what is
+// left.
+func TestPickerRemove(t *testing.T) {
+	m := newModel()
+	m.userPath = filepath.Join(t.TempDir(), "targets.txt")
+	m.list = savedList("alpha", "beta", "gamma")
+	m.syncRows()
+
+	m.openPicker()
+	m.Update(key(" "))
+	m.Update(key("down"))
+	m.Update(key(" "))
+	m.Update(key("ctrl+d"))
+
+	if got := names(m.list); !slices.Equal(got, []string{"beta"}) {
+		t.Fatalf("list = %q, want [beta]", got)
+	}
+	if got := loadTargets(m.userPath); !slices.Equal(got, savedList("beta")) {
+		t.Fatalf("saved = %q, want [beta]", names(got))
+	}
+	if m.pick == nil {
+		t.Fatal("removing keeps the picker open")
+	}
+	if m.pick.cur != 0 {
+		t.Fatalf("cursor = %d, want 0 after the list shrank", m.pick.cur)
+	}
+	if len(m.pick.marked) != 0 {
+		t.Fatalf("removed names keep no mark: %v", m.pick.marked)
 	}
 }

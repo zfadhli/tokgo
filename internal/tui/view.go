@@ -32,6 +32,8 @@ var (
 	okStyle     = lipgloss.NewStyle().Foreground(okCol).Bold(true)
 	badStyle    = lipgloss.NewStyle().Foreground(badCol).Bold(true)
 	hintStyle   = lipgloss.NewStyle().Foreground(dimCol)
+	boxStyle    = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(accent).Padding(0, 1)
+	cursorStyle = lipgloss.NewStyle().Reverse(true)
 )
 
 const (
@@ -102,6 +104,9 @@ func (m *Model) View() string {
 	}
 	for len(lines) < h {
 		lines = append(lines, "")
+	}
+	if m.pick != nil {
+		lines = m.overlay(lines, w, h)
 	}
 	return strings.Join(lines, "\n")
 }

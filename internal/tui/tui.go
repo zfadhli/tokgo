@@ -128,6 +128,7 @@ type Model struct {
 	input   textinput.Model
 	history []string
 	histPos int
+	pick    *picker // open target chooser; nil when closed
 
 	makeRunner func(config.Config, telegram.Config) controller
 	ctrl       controller
@@ -277,6 +278,9 @@ func (m *Model) appendLog(line logLine) {
 }
 
 func (m *Model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.pick != nil {
+		return m, m.pickKey(msg)
+	}
 	switch msg.String() {
 	case "esc":
 		if m.ctrl != nil {
@@ -302,6 +306,9 @@ func (m *Model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.submit()
 	case "tab":
 		m.complete()
+		return m, nil
+	case "ctrl+p":
+		m.openPicker()
 		return m, nil
 	}
 
@@ -822,6 +829,7 @@ var commands = []command{
 	{"add", "<name,...>", "save names to the list, and add them to a live run"},
 	{"autostart", "<name> [off]", "start this target when tokgo tui opens, off to stop that"},
 	{"start", "<name|all>", "start one saved target, or every saved target 10s apart"},
+	{"pick", "", "choose saved targets in a popup, space marks · enter starts"},
 	{"restart", "<name>", "stop one target, let it remux, then start it again"},
 	{"remove", "<name>", "take one target off the saved list"},
 	{"drop", "<name>", "stop one target, keep it in the list"},
@@ -946,6 +954,8 @@ func (m *Model) command(line string) tea.Cmd {
 		}
 	case "autostart":
 		m.setAutostart(rest)
+	case "pick":
+		m.openPicker()
 	case "start":
 		if rest == "" {
 			m.warn("start needs a username or all")
