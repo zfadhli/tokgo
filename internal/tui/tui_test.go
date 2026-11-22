@@ -75,6 +75,8 @@ func key(s string) tea.KeyMsg {
 		return tea.KeyMsg{Type: tea.KeyCtrlC}
 	case "ctrl+p":
 		return tea.KeyMsg{Type: tea.KeyCtrlP}
+	case "ctrl+o":
+		return tea.KeyMsg{Type: tea.KeyCtrlO}
 	case "ctrl+a":
 		return tea.KeyMsg{Type: tea.KeyCtrlA}
 	case "ctrl+x":
@@ -2430,5 +2432,172 @@ func TestPickerTogglesAutostart(t *testing.T) {
 	}
 	if m.pick == nil {
 		t.Fatal("the toggle keeps the picker open")
+	}
+}
+
+// queueTarget is one row for the poll queue tests: a phase and the time the
+// pool will check it next, if it has one yet.
+func queueTarget(user string, phase app.Phase, next time.Time) target {
+	return target{user: user, label: statusLabel(user), phase: phase, next: next}
+}
+
+// queueModel is a screen with a run in flight and the given rows.
+func queueModel(rows ...target) *Model {
+	m := newModel()
+	m.ctrl = &fakeCtrl{}
+	m.targets = rows
+	m.byName = make(map[string]int, len(rows))
+	for i, t := range rows {
+		m.byName[t.user] = i
+	}
+	return m
+}
+
+// TestQueueOrdersByDueTime pins the order the pool reaches the rows in: never
+// polled comes first, then the earliest due time.
+func TestQueueOrdersByDueTime(t *testing.T) {
+	m := queueModel(
+		queueTarget("delta", app.PhaseWaiting, queueClock().Add(30*time.Second)),
+		queueTarget("alpha", app.PhaseWaiting, queueClock().Add(90*time.Second)),
+		queueTarget("charlie", app.PhaseQueued, time.Time{}),
+		queueTarget("bravo", app.PhaseResolving, queueClock().Add(12*time.Second)),
+		queueTarget("echo", app.PhaseRecording, time.Time{}),
+	)
+	got := make([]string, 0, 5)
+	for _, row := range m.queued() {
+		got = append(got, row.user)
+	}
+	if want := []string{"charlie", "bravo", "delta", "alpha"}; !slices.Equal(got, want) {
+		t.Fatalf("queue order = %q, want %q", got, want)
+	}
+}
+
+// queueClock is the model clock the queue rows are built against.
+func queueClock() time.Time { return time.Unix(1700000000, 0) }
+
+// TestQueueShowsCheckTimes renders the popup and proves a row carries both the
+// gap to the check and the wall clock it lands on.
+func TestQueueShowsCheckTimes(t *testing.T) {
+	next := queueClock().Add(12 * time.Second)
+	m := queueModel(
+		queueTarget("alpha", app.PhaseWaiting, queueClock().Add(40*time.Second)),
+		queueTarget("bravo", app.PhaseWaiting, next),
+	)
+	m.width, m.height = 90, 24
+	m.openQueue()
+	if m.queue == nil {
+		t.Fatal("/queue must open the popup while a run is in flight")
+	}
+
+	v := m.View()
+	for _, want := range []string{"in 12s", next.Local().Format("15:04:05")} {
+		if !strings.Contains(v, want) {
+			t.Fatalf("row missing %q:\n%s", want, v)
+		}
+	}
+}
+
+// TestQueueNarrowKeepsTheGap proves the gap to the check survives a popup too
+// narrow for the wall clock, and that the clock is dropped whole instead of
+// being clipped into a different time.
+func TestQueueNarrowKeepsTheGap(t *testing.T) {
+	next := queueClock().Add(9*time.Minute + 20*time.Second)
+	m := queueModel(queueTarget("beyondthepress", app.PhaseWaiting, next))
+	m.width, m.height = 46, 16
+	m.openQueue()
+
+	v := m.View()
+	if !strings.Contains(v, "in 9min 20s") {
+		t.Fatalf("narrow row lost the gap:\n%s", v)
+	}
+	if strings.Contains(v, "03:58") {
+		t.Fatalf("a clipped clock must not render at 46 columns:\n%s", v)
+	}
+}
+
+// TestQueueCountdownClamps proves a due time already past reads due rather than
+// a negative countdown.
+func TestQueueCountdownClamps(t *testing.T) {
+	m := queueModel(queueTarget("alpha", app.PhaseWaiting, queueClock().Add(-5*time.Second)))
+	m.width, m.height = 90, 24
+	m.openQueue()
+
+	v := m.View()
+	if !strings.Contains(v, "due") {
+		t.Fatalf("a past due time must read due:\n%s", v)
+	}
+	if strings.Contains(v, "in -") {
+		t.Fatalf("a past due time must not count down below zero:\n%s", v)
+	}
+}
+
+// TestQueueNeedsARun proves the popup refuses to open with no pool to read.
+func TestQueueNeedsARun(t *testing.T) {
+	m := newModel()
+	m.openQueue()
+	if m.queue != nil {
+		t.Fatal("no run in flight must not open the queue")
+	}
+	if !strings.Contains(logText(m), "no run in flight") {
+		t.Fatalf("opening it with no run must warn:\n%s", logText(m))
+	}
+}
+
+// TestQueueClosesWithTheRun proves a finished run cannot leave the popup over a
+// dead pool.
+func TestQueueClosesWithTheRun(t *testing.T) {
+	m := queueModel(queueTarget("alpha", app.PhaseWaiting, queueClock().Add(12*time.Second)))
+	m.openQueue()
+	if m.queue == nil {
+		t.Fatal("the queue must be open first")
+	}
+	m.Update(runDoneMsg{})
+	if m.queue != nil {
+		t.Fatal("runDoneMsg must close the queue")
+	}
+}
+
+// TestQueueEscapeKeepsTheRun pins the rule the picker also holds: closing the
+// popup never stops the run under it.
+func TestQueueEscapeKeepsTheRun(t *testing.T) {
+	m := queueModel(queueTarget("alpha", app.PhaseWaiting, queueClock().Add(12*time.Second)))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.ctx, m.cancel = ctx, cancel
+
+	m.openQueue()
+	m.Update(key("esc"))
+	if m.queue != nil {
+		t.Fatal("esc must close the queue")
+	}
+	if m.ctrl == nil || m.finishing || ctx.Err() != nil {
+		t.Fatal("esc in the queue must not touch the run")
+	}
+}
+
+// TestQueueOverlayFitsTheFrame pins the compositor for the second popup: exactly
+// h lines, none wider than w.
+func TestQueueOverlayFitsTheFrame(t *testing.T) {
+	for _, tc := range []struct{ w, h int }{{90, 24}, {40, 12}, {20, 8}} {
+		t.Run(fmt.Sprintf("%dx%d", tc.w, tc.h), func(t *testing.T) {
+			rows := make([]target, 40)
+			for i := range rows {
+				rows[i] = queueTarget(fmt.Sprintf("user%02d", i), app.PhaseWaiting, queueClock().Add(time.Duration(i)*time.Second))
+			}
+			m := queueModel(rows...)
+			m.width, m.height = tc.w, tc.h
+			m.openQueue()
+
+			v := m.View()
+			lines := strings.Split(v, "\n")
+			if len(lines) != tc.h {
+				t.Fatalf("%d lines, want %d\n%s", len(lines), tc.h, v)
+			}
+			for i, line := range lines {
+				if got := lipgloss.Width(line); got > tc.w {
+					t.Fatalf("line %d is %d wide, want <= %d\n%s", i+1, got, tc.w, v)
+				}
+			}
+		})
 	}
 }

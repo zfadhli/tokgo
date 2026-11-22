@@ -7,7 +7,6 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/charmbracelet/x/ansi"
 
 	"tokgo/internal/ui"
 )
@@ -196,30 +195,16 @@ func (m *Model) pickBody() int {
 	return ih
 }
 
-// overlay draws the picker over the finished frame, centred.
-func (m *Model) overlay(base []string, w, h int) []string {
+// pickOverlay draws the picker over the finished frame, centred.
+func (m *Model) pickOverlay(base []string, w, h int) []string {
 	if m.pick == nil || h <= 0 {
 		return base
 	}
-	out := make([]string, h)
-	for i := range out {
-		if i < len(base) {
-			out[i] = padRight(base[i], w)
-		} else {
-			out[i] = strings.Repeat(" ", max(w, 0))
-		}
-	}
-
-	pw := min(max(w-10, 28), 76)
-	if w < 36 {
-		pw = max(w-2, 12)
-	}
-	pw = min(pw, w)
-	if pw < 4 {
-		return out
-	}
 	ih := m.pickBody()
-	ph := min(ih+6, h)
+	pw, ph := popupSize(w, ih+6, h)
+	if pw < 4 {
+		return base
+	}
 	left := max((w-pw)/2, 0)
 	top := max((h-ph)/2, 0)
 
@@ -262,15 +247,7 @@ func (m *Model) overlay(base []string, w, h int) []string {
 		inner = inner[:room]
 	}
 
-	// lipgloss Width is the block: padding sits inside it, the border outside.
-	box := boxStyle.Width(pw - 2).Render(strings.Join(inner, "\n"))
-	lines := strings.Split(box, "\n")
-	for i, line := range lines {
-		if y := top + i; y < h {
-			out[y] = ansi.Cut(out[y], 0, left) + padRight(line, pw) + ansi.Cut(out[y], left+pw, 0)
-		}
-	}
-	return out
+	return splice(base, w, h, left, top, pw, boxRender(inner, pw))
 }
 
 // pickHead is the popup title: the filtered count, the marks, the filter, and a

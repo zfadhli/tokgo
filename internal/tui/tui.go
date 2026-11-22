@@ -129,6 +129,7 @@ type Model struct {
 	history []string
 	histPos int
 	pick    *picker // open target chooser; nil when closed
+	queue   *queue  // open poll queue; nil when closed
 
 	makeRunner func(config.Config, telegram.Config) controller
 	ctrl       controller
@@ -245,6 +246,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.ctx = nil
 		m.users = nil
 		m.finishing = false
+		// A finished run closes the queue too: the popup outlives the pool it
+		// reads, so it must not be left showing a schedule nobody keeps.
+		m.queue = nil
 		if m.quitAfter {
 			m.quit = true
 			return m, tea.Quit
@@ -278,6 +282,9 @@ func (m *Model) appendLog(line logLine) {
 }
 
 func (m *Model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.queue != nil {
+		return m, m.queueKey(msg)
+	}
 	if m.pick != nil {
 		return m, m.pickKey(msg)
 	}
@@ -309,6 +316,9 @@ func (m *Model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "ctrl+p":
 		m.openPicker()
+		return m, nil
+	case "ctrl+o":
+		m.openQueue()
 		return m, nil
 	}
 
@@ -830,6 +840,7 @@ var commands = []command{
 	{"autostart", "<name> [off]", "start this target when tokgo tui opens, off to stop that"},
 	{"start", "<name|all>", "start one saved target, or every saved target 10s apart"},
 	{"pick", "", "choose saved targets in a popup, space marks · enter starts"},
+	{"queue", "", "who the pool will check next, and when"},
 	{"restart", "<name>", "stop one target, let it remux, then start it again"},
 	{"remove", "<name>", "take one target off the saved list"},
 	{"drop", "<name>", "stop one target, keep it in the list"},
@@ -956,6 +967,8 @@ func (m *Model) command(line string) tea.Cmd {
 		m.setAutostart(rest)
 	case "pick":
 		m.openPicker()
+	case "queue":
+		m.openQueue()
 	case "start":
 		if rest == "" {
 			m.warn("start needs a username or all")

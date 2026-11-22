@@ -105,9 +105,7 @@ func (m *Model) View() string {
 	for len(lines) < h {
 		lines = append(lines, "")
 	}
-	if m.pick != nil {
-		lines = m.overlay(lines, w, h)
-	}
+	lines = m.overlay(lines, w, h)
 	return strings.Join(lines, "\n")
 }
 

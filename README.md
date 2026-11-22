@@ -162,12 +162,19 @@ names are added to it. `ctrl+d` removes the selection from the saved list,
 `ctrl+g` flips its autostart membership, `ctrl+a` and `ctrl+x` mark all or none,
 and `esc` closes the popup without touching the run.
 
+`/queue` or `ctrl+o` opens the poll queue as a popup: every target still waiting
+for its liveness check, in the order the pool will reach it, with the next check
+counted down and its wall clock beside it. The count and the poll interval sit in
+the header, so a long queue is one screen instead of a column of countdowns.
+`pgup`/`pgdown` scroll it, and `esc` closes it without touching the run.
+
 | Command | Meaning |
 |---|---|
 | `/add <name,...>` | save targets, and add them to a live run |
 | `/autostart <name> [off]` | start this target on the next `tokgo tui`; `off` returns it to manual |
 | `/start <name\|all>` | start one saved target now, or every saved target 10s apart |
 | `/pick` | choose saved targets in a popup, `ctrl+p` opens it too |
+| `/queue` | the targets waiting for their next liveness check, and when; `ctrl+o` opens it too |
 | `/restart <name>` | stop one target, remux it, then start it again |
 | `/remove <name>` | take one target off the saved list, stopping it if it runs |
 | `/config` | show the settings the next run will use, cookie included as a mask |
