@@ -153,11 +153,21 @@ queued: one target, or the whole group.
 Tab completes a command name or a saved username, and the hint line under the
 input shows what tab would fill.
 
+`ctrl+p` or `/pick` opens the saved list as a popup over the screen: all of it at
+once, scrolled, instead of the column's share of it. Typing filters, `space` marks
+a row and moves on, and the marks survive a filter change, so a few names can be
+gathered from different corners of a long list. `enter` starts the marked names,
+or the row under the cursor when nothing is marked; against a live run the same
+names are added to it. `ctrl+d` removes the selection from the saved list,
+`ctrl+t` flips its autostart membership, `ctrl+a` and `ctrl+x` mark all or none,
+and `esc` closes the popup without touching the run.
+
 | Command | Meaning |
 |---|---|
 | `/add <name,...>` | save targets, and add them to a live run |
 | `/autostart <name> [off]` | start this target on the next `tokgo tui`; `off` returns it to manual |
 | `/start <name\|all>` | start one saved target now, or every saved target 10s apart |
+| `/pick` | choose saved targets in a popup, `ctrl+p` opens it too |
 | `/restart <name>` | stop one target, remux it, then start it again |
 | `/remove <name>` | take one target off the saved list, stopping it if it runs |
 | `/config` | show the settings the next run will use, cookie included as a mask |
