@@ -30,7 +30,7 @@ written. Press it twice to abort immediately and keep the raw `.ts` segments.
 ## What a run looks like
 
 ```text
-tokgo v0.3.0 — TikTok LIVE recorder
+tokgo v0.3.1 — TikTok LIVE recorder
 https://github.com/zfadhli/tokgo · MIT License
 
   target  @skynews · record once
@@ -119,7 +119,7 @@ wait, the header names the pool cadence and how many rows are queued for the nex
 check, and each waiting row counts down to its own poll.
 
 ```text
-tokgo 0.3.0 · monitor           ● 1 recording · 3 targets · poll 15s · 1 waiting · 00:12
+tokgo 0.3.1 · monitor           ● 1 recording · 3 targets · poll 15s · 1 waiting · 00:12
 ────────────────────────────────────────────────────────────────────────────────────────
 idle 1                        polling 1                     live 1
 idle   @donut_ntp.…           wait   @natgeo        -00:14  REC    @aljazeerae…    00:12
