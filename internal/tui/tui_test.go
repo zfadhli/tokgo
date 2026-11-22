@@ -81,8 +81,8 @@ func key(s string) tea.KeyMsg {
 		return tea.KeyMsg{Type: tea.KeyCtrlX}
 	case "ctrl+d":
 		return tea.KeyMsg{Type: tea.KeyCtrlD}
-	case "ctrl+t":
-		return tea.KeyMsg{Type: tea.KeyCtrlT}
+	case "ctrl+g":
+		return tea.KeyMsg{Type: tea.KeyCtrlG}
 	case "home":
 		return tea.KeyMsg{Type: tea.KeyHome}
 	case "end":
@@ -2403,5 +2403,32 @@ func TestPickerRemove(t *testing.T) {
 	}
 	if len(m.pick.marked) != 0 {
 		t.Fatalf("removed names keep no mark: %v", m.pick.marked)
+	}
+}
+
+func TestPickerTogglesAutostart(t *testing.T) {
+	m := newModel()
+	m.userPath = filepath.Join(t.TempDir(), "targets.txt")
+	m.list = savedList("alpha", "beta")
+	m.syncRows()
+
+	m.openPicker()
+	m.Update(key("ctrl+g"))
+	if len(m.list) == 0 || !m.list[0].auto {
+		t.Fatalf("cursor row did not join the autostart group: %+v", m.list)
+	}
+	if r, ok := m.byName["alpha"]; !ok || !m.targets[r].auto {
+		t.Fatalf("the table row did not follow the group: %+v", m.targets)
+	}
+	if got := loadTargets(m.userPath); len(got) == 0 || !got[0].auto {
+		t.Fatalf("saved file did not keep the star: %+v", got)
+	}
+
+	m.Update(key("ctrl+g"))
+	if m.list[0].auto {
+		t.Fatal("a second ctrl+g leaves the group")
+	}
+	if m.pick == nil {
+		t.Fatal("the toggle keeps the picker open")
 	}
 }

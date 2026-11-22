@@ -171,7 +171,7 @@ func (m *Model) pickKey(msg tea.KeyMsg) tea.Cmd {
 		p.marked = map[string]bool{}
 	case "ctrl+d":
 		m.pickRemove()
-	case "ctrl+t":
+	case "ctrl+g":
 		m.pickAuto()
 	case "tab":
 		// Tab is the input line's completion key, so it must not reach the filter
@@ -256,7 +256,7 @@ func (m *Model) overlay(base []string, w, h int) []string {
 	}
 	inner = append(inner,
 		cut(m.pick.filter.View(), cw),
-		cut(hintStyle.Render("space mark · enter start · ctrl+d remove · ctrl+t auto · esc close"), cw),
+		cut(hintStyle.Render("space mark · enter start · ctrl+d remove · ctrl+g auto · esc close"), cw),
 	)
 	if room := max(ph-2, 0); len(inner) > room {
 		inner = inner[:room]

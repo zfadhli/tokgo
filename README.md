@@ -159,7 +159,7 @@ a row and moves on, and the marks survive a filter change, so a few names can be
 gathered from different corners of a long list. `enter` starts the marked names,
 or the row under the cursor when nothing is marked; against a live run the same
 names are added to it. `ctrl+d` removes the selection from the saved list,
-`ctrl+t` flips its autostart membership, `ctrl+a` and `ctrl+x` mark all or none,
+`ctrl+g` flips its autostart membership, `ctrl+a` and `ctrl+x` mark all or none,
 and `esc` closes the popup without touching the run.
 
 | Command | Meaning |
