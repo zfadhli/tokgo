@@ -76,7 +76,7 @@ func (m *Model) hintLine() string {
 func (m *Model) View() string {
 	w, h := m.size()
 	m.input.Width = max(w-3, 1)
-	comp := m.compView(w)
+	comp := m.compLines(w, compHeight(h))
 	rows, activity, spacer := m.budget(w, h-len(comp))
 
 	lines := make([]string, 0, h)
@@ -276,6 +276,9 @@ func (m *Model) tableHead(rows, w int) string {
 
 // listTitle is the single list's title, with the visible range when it scrolls.
 func (m *Model) listTitle(rows int) string {
+	if rows <= 0 {
+		return "targets"
+	}
 	off, end := m.win(len(m.targets), rows)
 	if off == 0 && end == len(m.targets) {
 		return "targets"

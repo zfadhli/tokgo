@@ -399,23 +399,60 @@ func (m *Model) compHint() string {
 	return "up/down select · tab fill · enter run · esc close"
 }
 
-// compView renders the open dropdown: up to compRows rows windowed around the
-// selection, plus a ghost overflow row when the pool is longer.
+// compView renders the open dropdown at its normal height: up to compRows rows
+// windowed around the selection, plus a ghost overflow row when the pool is
+// longer.
 func (m *Model) compView(w int) []string {
-	if m.comp == nil || len(m.comp.items) == 0 {
+	return m.compLines(w, compRows+1)
+}
+
+// compHeight is the most dropdown rows a frame of h lines can spend while
+// leaving room for the table body and the rest of the skeleton.
+func compHeight(h int) int {
+	return max(1, min(compRows+1, h-8))
+}
+
+// compLines renders at most limit dropdown rows: the full window when it fits,
+// else a window around the selection plus an overflow row, or just the selected
+// row when only one line is left.
+func (m *Model) compLines(w, limit int) []string {
+	if m.comp == nil || len(m.comp.items) == 0 || limit < 1 {
 		return nil
 	}
 	items := m.comp.items
-	start := min(max(m.comp.sel-2, 0), max(len(items)-compRows, 0))
-	rows := make([]string, 0, compRows+1)
-	for i := start; i < len(items) && i < start+compRows; i++ {
-		rows = append(rows, compRow(items[i], i == m.comp.sel, w))
-	}
+	sel := m.comp.sel
+	full := min(compRows, len(items))
 	if len(items) > compRows {
-		row := fmt.Sprintf("  (%d/%d)", m.comp.sel+1, len(items))
-		rows = append(rows, cut(ghostStyle.Render(row), w))
+		full++
 	}
-	return rows
+	if limit >= full {
+		start := min(max(sel-2, 0), max(len(items)-compRows, 0))
+		rows := make([]string, 0, compRows+1)
+		for i := start; i < len(items) && i < start+compRows; i++ {
+			rows = append(rows, compRow(items[i], i == sel, w))
+		}
+		if len(items) > compRows {
+			rows = append(rows, compOverflow(sel, len(items), w))
+		}
+		return rows
+	}
+	if limit == 1 {
+		return []string{compRow(items[sel], true, w)}
+	}
+	visible := limit - 1
+	start := min(max(sel-visible/2, 0), max(len(items)-visible, 0))
+	rows := make([]string, 0, limit)
+	for i := start; i < len(items) && i < start+visible; i++ {
+		rows = append(rows, compRow(items[i], i == sel, w))
+	}
+	return append(rows, compOverflow(sel, len(items), w))
+}
+
+// compOverflow is the ghost row that keeps the selection count visible when
+// the pool is windowed.
+func compOverflow(sel, n, w int) string {
+	row := fmt.Sprintf("  (%d/%d)", sel+1, n)
+	return cut(ghostStyle.Render(row), w)
 }
 
 // compRow is one dropdown line: the marker, the label, then the argument hint

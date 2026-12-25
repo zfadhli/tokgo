@@ -437,6 +437,114 @@ func TestCompRender(t *testing.T) {
 	}
 }
 
+// TestCompCompactFrameCommands pins the 40x12 regression: an open command
+// dropdown keeps one table row and a valid range instead of collapsing to 1-0.
+func TestCompCompactFrameCommands(t *testing.T) {
+	users := make([]string, 30)
+	for i := range users {
+		users[i] = fmt.Sprintf("user%02d", i)
+	}
+	m := newModel()
+	m.width, m.height = 40, 12
+	m.list = savedList(users...)
+	m.syncRows()
+	typeText(m, "/")
+	v := m.View()
+	lines := strings.Split(v, "\n")
+	if len(lines) != 12 {
+		t.Fatalf("view = %d lines, want 12", len(lines))
+	}
+	for i, line := range lines {
+		if got := lipgloss.Width(line); got > 40 {
+			t.Fatalf("line %d is %d wide at 40x12", i+1, got)
+		}
+	}
+	if strings.Contains(v, "1-0") {
+		t.Fatal("compact frame must not show a zero-row range")
+	}
+	if !strings.Contains(v, "targets 1-1 of 30") {
+		t.Fatalf("view must show the one-row range, got:\n%s", v)
+	}
+	titleAt := -1
+	for i, line := range lines {
+		if strings.Contains(line, "targets 1-1 of 30") {
+			titleAt = i
+			break
+		}
+	}
+	if titleAt < 0 || titleAt+2 >= len(lines) {
+		t.Fatalf("missing title row:\n%s", v)
+	}
+	if row := lines[titleAt+1]; !strings.Contains(row, "user00") || !strings.Contains(row, "idle") {
+		t.Fatalf("table row = %q, want one user idle row", row)
+	}
+	if !strings.Contains(lines[titleAt+2], "activity") {
+		t.Fatalf("table must have exactly one body row, next = %q", lines[titleAt+2])
+	}
+	if !strings.Contains(v, "→ /add") {
+		t.Fatalf("selected /add row must stay visible:\n%s", v)
+	}
+	if !strings.Contains(v, "(1/20)") {
+		t.Fatalf("overflow row must stay accurate:\n%s", v)
+	}
+	if got := m.listTitle(0); got != "targets" {
+		t.Fatalf("listTitle(0) = %q, want targets", got)
+	}
+}
+
+// TestCompCompactFrameArgs pins the same compact frame for an argument pool:
+// one table row stays visible, all stays selected and the overflow count is
+// accurate.
+func TestCompCompactFrameArgs(t *testing.T) {
+	users := make([]string, 30)
+	for i := range users {
+		users[i] = fmt.Sprintf("user%02d", i)
+	}
+	m := newModel()
+	m.width, m.height = 40, 12
+	m.list = savedList(users...)
+	m.syncRows()
+	typeText(m, "/start ")
+	v := m.View()
+	lines := strings.Split(v, "\n")
+	if len(lines) != 12 {
+		t.Fatalf("view = %d lines, want 12", len(lines))
+	}
+	for i, line := range lines {
+		if got := lipgloss.Width(line); got > 40 {
+			t.Fatalf("line %d is %d wide at 40x12", i+1, got)
+		}
+	}
+	if strings.Contains(v, "1-0") {
+		t.Fatal("compact frame must not show a zero-row range")
+	}
+	if !strings.Contains(v, "targets 1-1 of 30") {
+		t.Fatalf("view must show the one-row range, got:\n%s", v)
+	}
+	titleAt := -1
+	for i, line := range lines {
+		if strings.Contains(line, "targets 1-1 of 30") {
+			titleAt = i
+			break
+		}
+	}
+	if titleAt < 0 || titleAt+2 >= len(lines) {
+		t.Fatalf("missing title row:\n%s", v)
+	}
+	if row := lines[titleAt+1]; !strings.Contains(row, "user00") || !strings.Contains(row, "idle") {
+		t.Fatalf("table row = %q, want one user idle row", row)
+	}
+	if !strings.Contains(lines[titleAt+2], "activity") {
+		t.Fatalf("table must have exactly one body row, next = %q", lines[titleAt+2])
+	}
+	if !strings.Contains(v, "→ all") {
+		t.Fatalf("selected all row must stay visible:\n%s", v)
+	}
+	if !strings.Contains(v, "(1/31)") {
+		t.Fatalf("overflow row must stay accurate:\n%s", v)
+	}
+}
+
 // TestCompHint pins the key reminder of each dropdown context.
 func TestCompHint(t *testing.T) {
 	m := newModel()
