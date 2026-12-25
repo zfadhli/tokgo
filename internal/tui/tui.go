@@ -128,8 +128,9 @@ type Model struct {
 	input   textinput.Model
 	history []string
 	histPos int
-	pick    *picker // open target chooser; nil when closed
-	queue   *queue  // open poll queue; nil when closed
+	pick    *picker     // open target chooser; nil when closed
+	queue   *queue      // open poll queue; nil when closed
+	comp    *completion // open completion dropdown; nil when closed
 
 	makeRunner func(config.Config, telegram.Config) controller
 	ctrl       controller
@@ -288,6 +289,31 @@ func (m *Model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.pick != nil {
 		return m, m.pickKey(msg)
 	}
+	// The open dropdown owns its keys before the global bindings and the
+	// input: esc only closes it and never stops a run.
+	if m.comp != nil {
+		switch msg.String() {
+		case "up":
+			m.moveComp(-1)
+			return m, nil
+		case "down":
+			m.moveComp(1)
+			return m, nil
+		case "pgup":
+			m.moveComp(-compRows)
+			return m, nil
+		case "pgdown":
+			m.moveComp(compRows)
+			return m, nil
+		case "enter":
+			return m, m.compAccept(true)
+		case "tab":
+			return m, m.compAccept(false)
+		case "esc", "ctrl+c":
+			m.comp = nil
+			return m, nil
+		}
+	}
 	switch msg.String() {
 	case "esc":
 		if m.ctrl != nil {
@@ -315,9 +341,11 @@ func (m *Model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.complete()
 		return m, nil
 	case "ctrl+p":
+		m.comp = nil
 		m.openPicker()
 		return m, nil
 	case "ctrl+o":
+		m.comp = nil
 		m.openQueue()
 		return m, nil
 	}
@@ -325,10 +353,12 @@ func (m *Model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
 	m.compIdx = 0
+	m.refreshComp()
 	return m, cmd
 }
 
 func (m *Model) submit() tea.Cmd {
+	m.comp = nil
 	line := strings.TrimSpace(m.input.Value())
 	if line == "" {
 		return nil
@@ -345,6 +375,7 @@ func (m *Model) submit() tea.Cmd {
 }
 
 func (m *Model) recall(delta int) {
+	m.comp = nil
 	if len(m.history) == 0 {
 		return
 	}
@@ -879,26 +910,9 @@ func (m *Model) candidates(value string) []string {
 		return nil
 	}
 	var out []string
-	names := func() {
-		for _, user := range m.usernames() {
-			if strings.HasPrefix(user, arg) {
-				out = append(out, name+" "+user)
-			}
-		}
-	}
-	switch name {
-	case "/start", "/stop":
-		if strings.HasPrefix("all", arg) {
-			out = append(out, name+" all")
-		}
-		names()
-	case "/restart", "/remove", "/drop", "/add", "/autostart":
-		names()
-	case "/telegram":
-		for _, mode := range []string{"on", "off"} {
-			if strings.HasPrefix(mode, arg) {
-				out = append(out, "/telegram "+mode)
-			}
+	for _, v := range m.argValues(strings.TrimPrefix(name, "/")) {
+		if strings.HasPrefix(v, arg) {
+			out = append(out, name+" "+v)
 		}
 	}
 	return out

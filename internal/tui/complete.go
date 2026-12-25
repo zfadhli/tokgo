@@ -2,10 +2,15 @@ package tui
 
 import (
 	"cmp"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
 	"unicode"
+
+	"github.com/charmbracelet/lipgloss"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 // This file ports pi's dist/fuzzy.js: a subsequence matcher whose score rewards
@@ -182,4 +187,255 @@ func fuzzyFilter[T any](items []T, query string, getText func(T) string) []T {
 		out[i] = h.item
 	}
 	return out
+}
+
+// compKind is which pool the open dropdown draws from.
+type compKind int
+
+const (
+	compCommands compKind = iota
+	compArgs
+)
+
+// compRows is how many dropdown rows are visible at once.
+const compRows = 5
+
+// compItem is one dropdown row. value is both the token the accept inserts and
+// the text the filter searches, label is what the row shows, args the command's
+// argument hint and desc its one-line help.
+type compItem struct {
+	value string
+	label string
+	args  string
+	desc  string
+}
+
+// completion is the open dropdown: kind the pool, cmd the command whose
+// arguments are listed (no slash), items the filtered rows and sel the
+// selected one. A nil *Model field means closed.
+type completion struct {
+	kind  compKind
+	cmd   string
+	items []compItem
+	sel   int
+}
+
+// supportsArgComp reports whether the command completes an argument.
+func (m *Model) supportsArgComp(cmd string) bool {
+	switch cmd {
+	case "start", "stop", "restart", "remove", "drop", "add", "autostart", "telegram":
+		return true
+	}
+	return false
+}
+
+// argValues is one command's argument pool in source order: the all keyword,
+// then the names the command accepts. /start only offers what can still be
+// started.
+func (m *Model) argValues(cmd string) []string {
+	switch cmd {
+	case "start":
+		return append([]string{"all"}, m.idleNames()...)
+	case "stop":
+		return append([]string{"all"}, m.usernames()...)
+	case "restart", "remove", "drop", "add", "autostart":
+		return m.usernames()
+	case "telegram":
+		return []string{"on", "off"}
+	}
+	return nil
+}
+
+// idleNames is the saved list without the names a run is already busy with, so
+// the /start dropdown only offers what can still start. With no run every
+// saved name qualifies.
+func (m *Model) idleNames() []string {
+	saved := m.savedNames()
+	if m.ctrl == nil {
+		return saved
+	}
+	busy := make(map[string]bool, len(m.targets))
+	for _, t := range m.targets {
+		if t.user != "" && !t.idle {
+			busy[t.user] = true
+		}
+	}
+	out := make([]string, 0, len(saved))
+	for _, user := range saved {
+		if !busy[user] {
+			out = append(out, user)
+		}
+	}
+	return out
+}
+
+// commandCompItems is the command pool in table order.
+func (m *Model) commandCompItems() []compItem {
+	out := make([]compItem, 0, len(commands))
+	for _, c := range commands {
+		out = append(out, compItem{value: c.name, label: "/" + c.name, args: c.args, desc: c.help})
+	}
+	return out
+}
+
+// argCompItems dresses the argument pool for the dropdown: the all keyword
+// with its description, usernames behind an @ label, modes as themselves.
+func (m *Model) argCompItems(cmd string) []compItem {
+	var out []compItem
+	for _, v := range m.argValues(cmd) {
+		it := compItem{value: v, label: v}
+		switch {
+		case v == "all":
+			it.desc = "every saved target"
+		case cmd != "telegram":
+			it.label = "@" + v
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
+// refreshComp rebuilds the dropdown from the input line and its cursor. The
+// command pool lives before the first space, the argument pool after it; a
+// context that cannot complete closes instead.
+func (m *Model) refreshComp() {
+	value := m.input.Value()
+	if m.input.Position() != len([]rune(value)) || !strings.HasPrefix(value, "/") {
+		m.comp = nil
+		return
+	}
+	head, arg, hasArg := strings.Cut(value, " ")
+	if !hasArg {
+		query := strings.TrimPrefix(head, "/")
+		items := fuzzyFilter(m.commandCompItems(), query, compItemValue)
+		if len(items) == 0 {
+			m.comp = nil
+			return
+		}
+		m.comp = &completion{kind: compCommands, items: items, sel: compSelect(items, query)}
+		return
+	}
+	cmd := strings.TrimPrefix(head, "/")
+	if !m.supportsArgComp(cmd) || strings.ContainsAny(arg, " ,") {
+		m.comp = nil
+		return
+	}
+	items := fuzzyFilter(m.argCompItems(cmd), arg, compItemValue)
+	if len(items) == 0 {
+		m.comp = nil
+		return
+	}
+	m.comp = &completion{kind: compArgs, cmd: cmd, items: items, sel: compSelect(items, arg)}
+}
+
+// compItemValue is the text a dropdown filter searches.
+func compItemValue(it compItem) string { return it.value }
+
+// compSelect picks the row after a filter refresh: the exact value, else the
+// first value the query is a prefix of, else the first row.
+func compSelect(items []compItem, query string) int {
+	for i, it := range items {
+		if it.value == query {
+			return i
+		}
+	}
+	for i, it := range items {
+		if strings.HasPrefix(it.value, query) {
+			return i
+		}
+	}
+	return 0
+}
+
+// moveComp moves the selection: one step wraps at both ends, a page clamps to
+// the ends.
+func (m *Model) moveComp(delta int) {
+	if m.comp == nil || len(m.comp.items) == 0 {
+		return
+	}
+	n := len(m.comp.items)
+	if delta == 1 || delta == -1 {
+		m.comp.sel = (m.comp.sel + delta + n) % n
+		return
+	}
+	m.comp.sel = min(max(m.comp.sel+delta, 0), n-1)
+}
+
+// compAccept fills the input from the selected row. An argument lands as one
+// whole line and never submits. A command gets its trailing space: with
+// arguments the dropdown moves on to them, without them enter runs the command
+// and tab only fills.
+func (m *Model) compAccept(enter bool) tea.Cmd {
+	if m.comp == nil || m.comp.sel >= len(m.comp.items) {
+		m.comp = nil
+		return nil
+	}
+	c := m.comp
+	it := c.items[c.sel]
+	if c.kind == compArgs {
+		m.input.SetValue("/" + c.cmd + " " + it.value)
+		m.input.CursorEnd()
+		m.comp = nil
+		return nil
+	}
+	m.input.SetValue("/" + it.value + " ")
+	m.input.CursorEnd()
+	if m.supportsArgComp(it.value) {
+		m.refreshComp()
+		return nil
+	}
+	m.comp = nil
+	if enter {
+		return m.submit()
+	}
+	return nil
+}
+
+// compHint is the key reminder while a dropdown is open.
+func (m *Model) compHint() string {
+	if m.comp.kind == compArgs {
+		return "up/down select · tab/enter fill · esc close"
+	}
+	return "up/down select · tab fill · enter run · esc close"
+}
+
+// compView renders the open dropdown: up to compRows rows windowed around the
+// selection, plus a ghost overflow row when the pool is longer.
+func (m *Model) compView(w int) []string {
+	if m.comp == nil || len(m.comp.items) == 0 {
+		return nil
+	}
+	items := m.comp.items
+	start := min(max(m.comp.sel-2, 0), max(len(items)-compRows, 0))
+	rows := make([]string, 0, compRows+1)
+	for i := start; i < len(items) && i < start+compRows; i++ {
+		rows = append(rows, compRow(items[i], i == m.comp.sel, w))
+	}
+	if len(items) > compRows {
+		row := fmt.Sprintf("  (%d/%d)", m.comp.sel+1, len(items))
+		rows = append(rows, cut(ghostStyle.Render(row), w))
+	}
+	return rows
+}
+
+// compRow is one dropdown line: the marker, the label, then the argument hint
+// and the description while they fit. The selected line reverses the whole
+// width.
+func compRow(it compItem, sel bool, w int) string {
+	prefix := "  "
+	if sel {
+		prefix = "→ "
+	}
+	line := prefix + it.label
+	if avail := w - lipgloss.Width(line); it.args != "" && avail > 3 {
+		line += "  " + clip(it.args, avail-2)
+	}
+	if avail := w - lipgloss.Width(line); it.desc != "" && avail > 3 {
+		line += "  " + hintStyle.Render(clip(it.desc, avail-2))
+	}
+	line = cut(line, w)
+	if sel {
+		line = cursorStyle.Render(padRight(line, w))
+	}
+	return line
 }

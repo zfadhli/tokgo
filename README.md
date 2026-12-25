@@ -140,7 +140,9 @@ activity
   ▶ aljazeeraenglish=20261030_004845
 ────────────────────────────────────────────────────────────────────────────────────────
 › /start al
-tab  /start all · /start aljazeeraenglish
+→ all  every saved target
+  @aljazeeraenglish
+up/down select · tab/enter fill · esc close
 ```
 
 `/add` saves a name, `/start` records it. The list outlives the session: the
@@ -160,8 +162,17 @@ a dozen names do not all ask TikTok for a room id from one address at once.
 `/start <name>` is immediate, and `/stop <name|all>` clears whatever is still
 queued: one target, or the whole group.
 
-Tab completes a command name or a saved username, and the hint line under the
-input shows what tab would fill.
+Typing `/` opens a completion dropdown under the input: every command in table
+order at once, filtered live as you pick through it with `up`/`down` or
+`pgup`/`pgdown`, and filled by `tab` or `enter`. A command that takes a name
+drops straight into its argument dropdown, so `/start` offers `all` and the
+saved targets that are idle, `/stop`, `/restart` and the other name commands
+offer every saved name, and `/telegram` offers `on` and `off`. `enter` on an
+argument fills the line for a second `enter` to submit it, while `enter` on a
+command without arguments runs it at once. `esc` closes the dropdown and keeps
+what you typed, and the hint line under the input shows the keys in use. Tab
+still fills the longest shared prefix and cycles the candidates while no
+dropdown is open.
 
 `ctrl+p` or `/pick` opens the saved list as a popup over the screen: all of it at
 once, scrolled, instead of the column's share of it. Typing filters, `space` marks

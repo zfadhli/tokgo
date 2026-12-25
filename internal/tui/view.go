@@ -58,9 +58,12 @@ func (m *Model) size() (int, int) {
 	return m.width, m.height
 }
 
-// hintLine shows what tab would complete while a command is being typed, and
-// the key reminder otherwise.
+// hintLine shows the dropdown keys while one is open, what tab would complete
+// while a command is being typed, and the key reminder otherwise.
 func (m *Model) hintLine() string {
+	if m.comp != nil {
+		return hintStyle.Render(m.compHint())
+	}
 	cands := m.candidates(m.input.Value())
 	if len(cands) == 0 {
 		return hintStyle.Render(keysHint)
@@ -73,7 +76,8 @@ func (m *Model) hintLine() string {
 func (m *Model) View() string {
 	w, h := m.size()
 	m.input.Width = max(w-3, 1)
-	rows, activity, spacer := m.budget(w, h)
+	comp := m.compView(w)
+	rows, activity, spacer := m.budget(w, h-len(comp))
 
 	lines := make([]string, 0, h)
 	lines = append(lines, cut(m.header(w), w), rule(w))
@@ -89,11 +93,9 @@ func (m *Model) View() string {
 	lines = append(lines, make([]string, spacer)...)
 	lines = append(lines, ghostStyle.Render("activity"))
 	lines = append(lines, m.logTail(activity, w)...)
-	lines = append(lines,
-		rule(w),
-		cut(m.input.View(), w),
-		cut(m.hintLine(), w),
-	)
+	lines = append(lines, rule(w), cut(m.input.View(), w))
+	lines = append(lines, comp...)
+	lines = append(lines, cut(m.hintLine(), w))
 	for i := range lines {
 		lines[i] = cut(lines[i], w)
 	}
