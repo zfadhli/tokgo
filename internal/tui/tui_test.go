@@ -1317,6 +1317,28 @@ func TestStartCommand(t *testing.T) {
 	}
 }
 
+// TestStartCommandStaysManual proves /start adds and saves a new target
+// without the autostart mark while still launching it now.
+func TestStartCommandStaysManual(t *testing.T) {
+	m := newModel()
+	m.userPath = filepath.Join(t.TempDir(), "targets.txt")
+	ctrl := &fakeCtrl{}
+	m.makeRunner = func(config.Config, telegram.Config) controller { return ctrl }
+
+	if cmd := submit(m, "/start alpha"); cmd == nil {
+		t.Fatal("/start must return the run command")
+	}
+	if got := loadTargets(m.userPath); !slices.Equal(got, savedList("alpha")) {
+		t.Fatalf("saved = %+v, want manual alpha", got)
+	}
+	if r := m.targets[m.byName["alpha"]]; r.auto || r.idle {
+		t.Fatalf("the started row must be manual and active: %+v", r)
+	}
+	if strings.Contains(logText(m), "autostart") {
+		t.Fatalf("/start must not log an autostart mark:\n%s", logText(m))
+	}
+}
+
 // TestStartAllUsesTheSavedOrder proves /start all starts the first name at once
 // and queues the rest in the order the file keeps.
 func TestStartAllUsesTheSavedOrder(t *testing.T) {
@@ -2067,45 +2089,169 @@ func TestBrokenSettingsFileFallsBackToTheDefaults(t *testing.T) {
 	}
 }
 
-// TestAutostartCommandMarksTheGroup proves /autostart moves one target into the
-// boot group and off moves it back, while /add always lands in the manual one.
-func TestAutostartCommandMarksTheGroup(t *testing.T) {
+// TestAutostartCommandStartsAndMarks proves /autostart adds and remembers a new
+// target with the autostart flag, starts the idle run immediately like /start,
+// and keeps a repeated command from launching a second run.
+func TestAutostartCommandStartsAndMarks(t *testing.T) {
 	m := newModel()
 	m.userPath = filepath.Join(t.TempDir(), "targets.txt")
-	submit(m, "/add alpha, beta")
-	if got := loadTargets(m.userPath); !slices.Equal(got, savedList("alpha", "beta")) {
-		t.Fatalf("a new target must not autostart: %s", names(got))
-	}
+	ctrl := &fakeCtrl{}
+	m.makeRunner = func(config.Config, telegram.Config) controller { return ctrl }
 
-	submit(m, "/autostart @alpha")
-	want := []saved{{user: "alpha", auto: true}, {user: "beta"}}
+	cmd := submit(m, "/autostart @alpha")
+	if cmd == nil {
+		t.Fatal("an idle autostart must return the run command")
+	}
+	if m.ctrl != ctrl {
+		t.Fatal("the runner was not installed")
+	}
+	if !slices.Equal(m.users, []string{"alpha"}) {
+		t.Fatalf("run users = %q, want [alpha]", m.users)
+	}
+	want := []saved{{user: "alpha", auto: true}}
 	if got := loadTargets(m.userPath); !slices.Equal(got, want) {
 		t.Fatalf("saved = %+v, want %+v", got, want)
 	}
-	if !m.targets[m.byName["alpha"]].auto {
-		t.Fatal("the idle row must show the group")
-	}
 	if len(m.pendingStart) != 0 {
-		t.Fatalf("a mark is for the next launch, not this one: %q", m.pendingStart)
+		t.Fatalf("an explicit autostart must not queue behind the stagger: %q", m.pendingStart)
 	}
-	if got := logText(m); !strings.Contains(got, "starts with the next tokgo tui") {
-		t.Fatalf("activity missing the confirmation:\n%s", got)
+	if r, ok := m.byName["alpha"]; !ok || !m.targets[r].auto {
+		t.Fatalf("the started row must keep the mark: %+v", m.targets)
 	}
-	if v := m.View(); !strings.Contains(v, "auto") {
-		t.Fatalf("the table must name the group:\n%s", v)
+	if got := logText(m); !strings.Contains(got, "autostart @alpha · starting") {
+		t.Fatalf("activity missing the start confirmation:\n%s", got)
 	}
 
-	submit(m, "/autostart alpha off")
-	if got := loadTargets(m.userPath); !slices.Equal(got, savedList("alpha", "beta")) {
+	ctrl.addErr = app.ErrUserRunning
+	if again := submit(m, "/autostart alpha"); again != nil {
+		t.Fatal("a repeated autostart must not launch a second run")
+	}
+	if m.ctrl != ctrl {
+		t.Fatal("a repeated autostart must keep the same runner")
+	}
+	if got := loadTargets(m.userPath); !slices.Equal(got, want) {
+		t.Fatalf("a repeated autostart must not duplicate the list: %+v", got)
+	}
+	if strings.Contains(logText(m), app.ErrUserRunning.Error()) {
+		t.Fatalf("ErrUserRunning must stay silent:\n%s", logText(m))
+	}
+
+	on := newModel()
+	on.userPath = filepath.Join(t.TempDir(), "targets.txt")
+	onCtrl := &fakeCtrl{}
+	on.makeRunner = func(config.Config, telegram.Config) controller { return onCtrl }
+	if got := submit(on, "/autostart beta on"); got == nil || on.ctrl != onCtrl {
+		t.Fatalf("explicit on must also start: cmd %v ctrl %v", got, on.ctrl)
+	}
+	if got := loadTargets(on.userPath); !slices.Equal(got, []saved{{user: "beta", auto: true}}) {
+		t.Fatalf("explicit on saved = %+v, want beta marked", got)
+	}
+}
+
+// TestAutostartJoinsLiveRun proves /autostart adds a new target to a run in
+// flight instead of starting another runner.
+func TestAutostartJoinsLiveRun(t *testing.T) {
+	m := newModel()
+	m.userPath = filepath.Join(t.TempDir(), "targets.txt")
+	m.list = savedList("alpha")
+	m.syncRows()
+	ctrl := &fakeCtrl{}
+	m.ctrl = ctrl
+	m.started = m.now
+	m.applyStatus(app.Status{User: "alpha", Phase: app.PhaseRecording})
+
+	if cmd := submit(m, "/autostart beta"); cmd != nil {
+		t.Fatal("adding to a live run must not start another run")
+	}
+	if !slices.Equal(ctrl.added, []string{"beta"}) {
+		t.Fatalf("added = %q, want [beta]", ctrl.added)
+	}
+	want := []saved{{user: "alpha"}, {user: "beta", auto: true}}
+	if got := loadTargets(m.userPath); !slices.Equal(got, want) {
+		t.Fatalf("saved = %+v, want %+v", got, want)
+	}
+	if r, ok := m.byName["beta"]; !ok || !m.targets[r].auto {
+		t.Fatalf("the added row must carry the mark: %+v", m.targets)
+	}
+}
+
+// TestAutostartPullsFromBootQueue proves /autostart takes a queued name out of
+// the stagger queue and starts it now, leaving the rest queued.
+func TestAutostartPullsFromBootQueue(t *testing.T) {
+	m := newModel()
+	m.userPath = filepath.Join(t.TempDir(), "targets.txt")
+	m.list = autoList("alpha", "beta", "gamma")
+	m.pendingStart = []string{"alpha", "beta", "gamma"}
+	m.syncRows()
+	ctrl := &fakeCtrl{}
+	m.ctrl = ctrl
+	m.started = m.now
+
+	if cmd := submit(m, "/autostart beta"); cmd != nil {
+		t.Fatal("an already-running runner must not launch another")
+	}
+	if !slices.Equal(m.pendingStart, []string{"alpha", "gamma"}) {
+		t.Fatalf("queued = %q, want alpha and gamma left", m.pendingStart)
+	}
+	if !slices.Equal(ctrl.added, []string{"beta"}) {
+		t.Fatalf("added = %q, want [beta]", ctrl.added)
+	}
+}
+
+// TestAutostartOffKeepsRun proves off clears the mark without starting or
+// stopping anything.
+func TestAutostartOffKeepsRun(t *testing.T) {
+	m := newModel()
+	m.userPath = filepath.Join(t.TempDir(), "targets.txt")
+	m.list = autoList("alpha")
+	m.syncRows()
+	ctrl := &fakeCtrl{}
+	m.ctrl = ctrl
+	m.started = m.now
+	m.applyStatus(app.Status{User: "alpha", Phase: app.PhaseRecording})
+
+	if cmd := submit(m, "/autostart alpha off"); cmd != nil {
+		t.Fatal("off must not return a run command")
+	}
+	if got := loadTargets(m.userPath); !slices.Equal(got, savedList("alpha")) {
 		t.Fatalf("off must clear the flag: %+v", got)
 	}
-	if m.targets[m.byName["alpha"]].auto {
-		t.Fatal("the idle row must go back to idle")
+	if r := m.targets[m.byName["alpha"]]; r.auto || r.idle {
+		t.Fatalf("off must clear only the mark: %+v", r)
 	}
+	if len(ctrl.added) != 0 || len(ctrl.dropped) != 0 {
+		t.Fatalf("off must not touch the runner: added %q dropped %q", ctrl.added, ctrl.dropped)
+	}
+	if got := logText(m); !strings.Contains(got, "autostart @alpha off") {
+		t.Fatalf("activity missing the off confirmation:\n%s", got)
+	}
+}
 
-	submit(m, "/autostart gamma")
-	if got := loadTargets(m.userPath); !slices.Equal(got, []saved{{user: "alpha"}, {user: "beta"}, {user: "gamma", auto: true}}) {
-		t.Fatalf("an unknown name is saved in the autostart group: %+v", got)
+// TestAutostartLaunchFailureKeepsMark proves a launch error warns while the
+// autostart flag stays saved and the idle row stays in step.
+func TestAutostartLaunchFailureKeepsMark(t *testing.T) {
+	m := newModel()
+	m.userPath = filepath.Join(t.TempDir(), "targets.txt")
+	m.settings.duration = -1
+
+	if cmd := submit(m, "/autostart beta"); cmd != nil {
+		t.Fatal("a failed launch must not return a run command")
+	}
+	if m.ctrl != nil {
+		t.Fatal("a failed launch must not install a runner")
+	}
+	want := []saved{{user: "beta", auto: true}}
+	if got := loadTargets(m.userPath); !slices.Equal(got, want) {
+		t.Fatalf("saved = %+v, want %+v", got, want)
+	}
+	if r, ok := m.byName["beta"]; !ok || !m.targets[r].auto {
+		t.Fatalf("the idle row must carry the mark: %+v", m.targets)
+	}
+	logs := logText(m)
+	for _, want := range []string{"autostart @beta · starting", "cannot be negative"} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("activity missing %q:\n%s", want, logs)
+		}
 	}
 }
 
@@ -2517,6 +2663,9 @@ func TestPickerTogglesAutostart(t *testing.T) {
 
 	m.openPicker()
 	m.Update(key("ctrl+g"))
+	if m.ctrl != nil {
+		t.Fatal("ctrl+g must mark without starting monitoring")
+	}
 	if len(m.list) == 0 || !m.list[0].auto {
 		t.Fatalf("cursor row did not join the autostart group: %+v", m.list)
 	}

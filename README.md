@@ -152,10 +152,11 @@ edited by hand. Typing usernames without a slash also starts them and saves
 them. Live URLs and room ids run once and are not saved.
 
 The list has two groups. A new name lands in the manual one: the table shows it
-as `idle`, and nothing runs until `/start`. `/autostart <name>` moves it to the
-autostart group, `auto` in the table and `*name` in the file, and `tokgo tui`
-records it on open. Bare `/autostart` prints both groups, so membership is
-visible without opening the file.
+as `idle`, and nothing runs until `/start`. `/autostart <name>` adds the name,
+starts it now like `/start`, and moves it to the autostart group, `auto` in the
+table and `*name` in the file, so `tokgo tui` records it again on open. Bare
+`/autostart` prints both groups, so membership is visible without opening the
+file. `/autostart <name> off` clears the mark without stopping a running target.
 
 Both the autostart group and `/start all` start one target every 10 seconds, so
 a dozen names do not all ask TikTok for a room id from one address at once.
@@ -180,7 +181,7 @@ a row and moves on, and the marks survive a filter change, so a few names can be
 gathered from different corners of a long list. `enter` starts the marked names,
 or the row under the cursor when nothing is marked; against a live run the same
 names are added to it. `ctrl+d` removes the selection from the saved list,
-`ctrl+g` flips its autostart membership, `ctrl+a` and `ctrl+x` mark all or none,
+`ctrl+g` flips its autostart membership without starting it, `ctrl+a` and `ctrl+x` mark all or none,
 and `esc` closes the popup without touching the run.
 
 `/queue` or `ctrl+o` opens the poll queue as a popup: every target still waiting
@@ -192,7 +193,7 @@ the header, so a long queue is one screen instead of a column of countdowns.
 | Command | Meaning |
 |---|---|
 | `/add <name,...>` | save targets, and add them to a live run |
-| `/autostart <name> [off]` | start this target on the next `tokgo tui`; `off` returns it to manual |
+| `/autostart <name> [off]` | start this target now and on the next `tokgo tui`; `off` returns it to manual without stopping it |
 | `/start <name\|all>` | start one saved target now, or every saved target 10s apart |
 | `/pick` | choose saved targets in a popup, `ctrl+p` opens it too |
 | `/queue` | the targets waiting for their next liveness check, and when; `ctrl+o` opens it too |
