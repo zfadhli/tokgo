@@ -163,16 +163,16 @@ a dozen names do not all ask TikTok for a room id from one address at once.
 queued: one target, or the whole group.
 
 Typing `/` opens a completion dropdown under the input: every command in table
-order at once, filtered live as you pick through it with `up`/`down` or
-`pgup`/`pgdown`, and filled by `tab` or `enter`. A command that takes a name
-drops straight into its argument dropdown, so `/start` offers `all` and the
-saved targets that are idle, `/stop`, `/restart` and the other name commands
-offer every saved name, and `/telegram` offers `on` and `off`. `enter` on an
-argument fills the line for a second `enter` to submit it, while `enter` on a
-command without arguments runs it at once. `esc` closes the dropdown and keeps
-what you typed, and the hint line under the input shows the keys in use. Tab
-still fills the longest shared prefix and cycles the candidates while no
-dropdown is open.
+order at once, filtered live as you type, with `up`/`down` moving the selection
+and `pgup`/`pgdown` paging it. `tab` fills the selected command and moves on to
+its arguments when it takes any; `enter` does the same for a name-taking
+command, while a command without arguments runs at once. `/start` offers `all`
+and the saved targets that are idle, the other name commands offer the saved and
+live names they accept, and `/telegram` offers `on` and `off`. In an argument
+dropdown, `tab` or `enter` fills the line and leaves it for a second `enter` to
+submit. `esc` closes the dropdown and keeps what you typed, and the hint line
+under the input shows the keys in use. Tab still fills the longest shared prefix
+and cycles the candidates while no dropdown is open.
 
 `ctrl+p` or `/pick` opens the saved list as a popup over the screen: all of it at
 once, scrolled, instead of the column's share of it. Typing filters, `space` marks
@@ -215,11 +215,12 @@ Settings changes apply to the next run and say so if one is in flight; nothing i
 restarted behind your back. The knobs are saved to
 `~/.config/tokgo/settings.json`, so `/output <dir>` is still set on the next
 launch. `/restart` is the one command that does restart something, and only
-after the old capture has been remuxed. `up`/`down` walk the lines you submitted,
-`pgup`/`pgdown` page the target table, and `esc` stops a run or clears the line.
+after the old capture has been remuxed. `up`/`down` walk the lines you submitted, `pgup`/`pgdown` page the target table,
+and `esc` closes an open dropdown, stops a run, or clears the line.
 `/quit` is the only way out: it stops the run and leaves when the last remux
 returned, so the screen cannot abandon a capture; type it twice if a remux hangs.
-Ctrl-C is not bound here, so a stray one cannot abandon a remux. Validation goes
+Ctrl-C closes an open dropdown and is otherwise unbound, so a stray one cannot
+abandon a remux. Validation goes
 through the same parser the flags use, so a command cannot accept a combination
 the CLI would reject.
 
