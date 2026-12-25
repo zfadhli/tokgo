@@ -100,8 +100,8 @@ func (m *Model) pickRemove() {
 	m.clampPick()
 }
 
-// pickAuto flips the autostart group membership of the selection. setAutostart
-// only ever takes an explicit state, so off is passed for a name already in.
+// pickAuto flips the autostart group membership of the selection without
+// starting it. applyAutostart only starts on the command path.
 func (m *Model) pickAuto() {
 	names := m.selection()
 	if len(names) == 0 {
@@ -110,10 +110,10 @@ func (m *Model) pickAuto() {
 	}
 	for _, name := range names {
 		if i := m.findSaved(name); i >= 0 && m.list[i].auto {
-			m.setAutostart(name + " off")
+			m.applyAutostart(name+" off", false)
 			continue
 		}
-		m.setAutostart(name)
+		m.applyAutostart(name, false)
 	}
 	m.clampPick()
 }

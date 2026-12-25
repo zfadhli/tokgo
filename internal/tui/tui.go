@@ -818,13 +818,14 @@ func (m *Model) pumpStart() tea.Cmd {
 	return m.startUsers([]string{user})
 }
 
-// setAutostart puts one target in the autostart group, or takes it out with
-// off. It starts nothing now: the group is what the next launch opens on.
-func (m *Model) setAutostart(raw string) {
+// applyAutostart parses /autostart. An empty argument lists the groups, off
+// clears the mark without stopping a running target, and on marks the target.
+// start makes the on path start monitoring now; the picker marks without it.
+func (m *Model) applyAutostart(raw string, start bool) tea.Cmd {
 	fields := strings.Fields(strings.TrimPrefix(strings.TrimSpace(raw), "@"))
 	if len(fields) == 0 {
 		m.showGroups()
-		return
+		return nil
 	}
 	user := fields[0]
 	on := true
@@ -834,29 +835,41 @@ func (m *Model) setAutostart(raw string) {
 		on = false
 	default:
 		m.warn("autostart takes a username, then on or off")
-		return
+		return nil
 	}
 	if !isUsername(user) {
 		m.warn("not a username · " + user)
-		return
+		return nil
 	}
+	m.markAutostart(user, on)
+	if !on {
+		m.forgetStart(user)
+		m.appendLog(logLine{level: "INFO", text: "autostart @" + user + " off"})
+		return nil
+	}
+	if !start {
+		m.appendLog(logLine{level: "INFO", text: "autostart @" + user + " · starts with the next tokgo tui"})
+		return nil
+	}
+	m.appendLog(logLine{level: "INFO", text: "autostart @" + user + " · starting"})
+	return m.startUsers([]string{user})
+}
+
+// markAutostart writes one target's membership in the autostart group, adding
+// it to the saved list when unseen and keeping the visible row in step.
+func (m *Model) markAutostart(user string, on bool) {
 	i := m.findSaved(user)
 	if i < 0 {
-		m.list = append(m.list, saved{user: user})
+		m.list = append(m.list, saved{user: user, auto: on})
 		i = len(m.list) - 1
 		m.syncRows()
+	} else {
+		m.list[i].auto = on
 	}
-	m.list[i].auto = on
 	if r, ok := m.byName[user]; ok {
 		m.targets[r].auto = on
 	}
 	m.writeList()
-	if !on {
-		m.forgetStart(user)
-		m.appendLog(logLine{level: "INFO", text: "autostart @" + user + " off"})
-		return
-	}
-	m.appendLog(logLine{level: "INFO", text: "autostart @" + user + " · starts with the next tokgo tui"})
 }
 
 // showGroups prints the two halves of the saved list, so membership is visible
@@ -948,7 +961,7 @@ type command struct {
 
 var commands = []command{
 	{"add", "<name,...>", "save names to the list, and add them to a live run"},
-	{"autostart", "<name> [off]", "start this target when tokgo tui opens, off to stop that"},
+	{"autostart", "<name> [off]", "start this target now and when tokgo tui opens, off to stop that"},
 	{"start", "<name|all>", "start one saved target, or every saved target 10s apart"},
 	{"pick", "", "choose saved targets in a popup, space marks · enter starts"},
 	{"queue", "", "the targets waiting for a check, and when"},
@@ -1058,7 +1071,7 @@ func (m *Model) command(line string) tea.Cmd {
 			m.addToRun(names)
 		}
 	case "autostart":
-		m.setAutostart(rest)
+		return m.applyAutostart(rest, true)
 	case "pick":
 		m.openPicker()
 	case "queue":
