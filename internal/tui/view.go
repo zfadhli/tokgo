@@ -39,17 +39,13 @@ var (
 const (
 	// phaseWidth is the phase column. The words are cue words, not Phase.String().
 	phaseWidth = 6
-	keysHint   = "enter submit · tab complete · pgup/pgdn scroll · /help · /quit exit"
+	keysHint   = "enter submit · tab complete · ctrl+f search · /help · /quit exit"
+	searchHint = "up/down group · pgup/pgdn scroll · enter done · esc clear"
 	emptyState = "no targets yet · type a username below"
-
-	// colMinWidth is where three columns can still hold a cue, a clipped name
-	// and a timer. Narrower terminals keep the one list.
-	colMinWidth = 72
-	colGap      = 2
 )
 
-// colNames are the three columns, in the order group returns.
-var colNames = [3]string{"idle", "polling", "live"}
+// groupNames are the sidebar sections, in the order group returns.
+var groupNames = [3]string{"idle", "polling", "live"}
 
 func (m *Model) size() (int, int) {
 	if m.width <= 0 || m.height <= 0 {
@@ -61,6 +57,9 @@ func (m *Model) size() (int, int) {
 // hintLine shows the dropdown keys while one is open, what tab would complete
 // while a command is being typed, and the key reminder otherwise.
 func (m *Model) hintLine() string {
+	if m.searching {
+		return hintStyle.Render(searchHint)
+	}
 	if m.comp != nil {
 		return hintStyle.Render(m.compHint())
 	}
@@ -71,8 +70,8 @@ func (m *Model) hintLine() string {
 	return hintStyle.Render("tab  " + strings.Join(cands, " · "))
 }
 
-// View renders the header, the target table, the activity tail, the input and
-// the hint as exactly h lines.
+// View renders the header, the sidebar and user pane, the activity tail, the
+// input and the hint as exactly h lines.
 func (m *Model) View() string {
 	w, h := m.size()
 	m.input.Width = max(w-3, 1)
@@ -81,15 +80,7 @@ func (m *Model) View() string {
 
 	lines := make([]string, 0, h)
 	lines = append(lines, cut(m.header(w), w), rule(w))
-	if len(m.targets) == 0 {
-		lines = append(lines, ghostStyle.Render("targets"))
-		if rows > 0 {
-			lines = append(lines, ghostStyle.Render(clip(emptyState, w)))
-		}
-	} else {
-		lines = append(lines, m.tableHead(rows, w))
-		lines = append(lines, m.tableBody(rows, w)...)
-	}
+	lines = append(lines, m.mainPane(rows+1, w)...)
 	lines = append(lines, make([]string, spacer)...)
 	lines = append(lines, ghostStyle.Render("activity"))
 	lines = append(lines, m.logTail(activity, w)...)
@@ -111,15 +102,20 @@ func (m *Model) View() string {
 	return strings.Join(lines, "\n")
 }
 
-// budget splits the height. The table takes what it needs up to half the screen
+// budget splits the height. The list takes what it needs up to half the screen
 // and scrolls past that; the activity pane is capped at half too, and the lines
-// it does not take sit between the table and the log, so the log stays pinned to
-// the bottom. The empty table keeps one row for its message, out of the body.
-func (m *Model) budget(w, h int) (rows, activity, spacer int) {
+// it does not take sit between the list and the log, so the log stays pinned to
+// the bottom. An empty list keeps one row for its message, and the sidebar keeps
+// room for all three sections.
+func (m *Model) budget(_ int, h int) (rows, activity, spacer int) {
 	body := max(h-7, 0)
-	rows = min(m.tallest(w), max(h/2-1, 1))
-	if len(m.targets) == 0 && h >= 8 {
+	n := len(m.visible())
+	rows = min(n, max(h/2-1, 1))
+	if n == 0 && h >= 8 {
 		rows = max(rows, 1)
+	}
+	if h >= 9 {
+		rows = max(rows, len(groupNames)-1)
 	}
 	rows = min(rows, body)
 	activity = min(max(body-rows, 0), max(h/2-1, 0))
@@ -217,21 +213,8 @@ func rule(w int) string {
 	return ruleStyle.Render(strings.Repeat("─", max(w, 1)))
 }
 
-// tallest is how many body lines the table needs: the longest column when the
-// rows are split, every row when they are not.
-func (m *Model) tallest(w int) int {
-	if w < colMinWidth {
-		return len(m.targets)
-	}
-	var n [3]int
-	for _, t := range m.targets {
-		n[group(t)]++
-	}
-	return max(n[0], max(n[1], n[2]))
-}
-
-// group is the column a row belongs to: idle when nothing is capturing,
-// polling while it waits for a stream, live once bytes can move.
+// group is the sidebar section a row belongs to: idle when nothing is
+// capturing, polling while it waits for a stream, live once bytes can move.
 func group(t target) int {
 	if t.idle {
 		return 0
@@ -246,60 +229,41 @@ func group(t target) int {
 	return 0 // done, stopped and failed are back at rest
 }
 
-// colWidth is the content width of one column. The gap is not part of it.
-func colWidth(w int) int {
-	return max((w-colGap*2)/3, 1)
-}
-
-// tableHead is the three column titles with their counts, plus a cue when the
-// column scrolls.
-func (m *Model) tableHead(rows, w int) string {
-	if w < colMinWidth {
-		return ghostStyle.Render(m.listTitle(rows))
-	}
-	colW := colWidth(w)
-	parts := make([]string, 0, len(colNames))
-	for g, name := range colNames {
-		col := m.column(g)
-		off, end := m.win(len(col), rows)
-		title := fmt.Sprintf("%s %d", name, len(col))
-		if off > 0 {
-			title += " ▴"
-		}
-		if end < len(col) {
-			title += " ▾"
-		}
-		parts = append(parts, padRight(ghostStyle.Render(title), colW))
-	}
-	return strings.Join(parts, strings.Repeat(" ", colGap))
-}
-
-// listTitle is the single list's title, with the visible range when it scrolls.
-func (m *Model) listTitle(rows int) string {
-	if rows <= 0 {
-		return "targets"
-	}
-	off, end := m.win(len(m.targets), rows)
-	if off == 0 && end == len(m.targets) {
-		return "targets"
-	}
-	return fmt.Sprintf("targets %d-%d of %d", off+1, end, len(m.targets))
-}
-
-// column is one group's rows, in the order they were added.
-func (m *Model) column(g int) []target {
-	out := make([]target, 0, len(m.targets))
+// groupCount is the unfiltered count of one sidebar section.
+func (m *Model) groupCount(g int) int {
+	n := 0
 	for _, t := range m.targets {
 		if group(t) == g {
-			out = append(out, t)
+			n++
 		}
 	}
-	return out
+	return n
+}
+
+// visible is the selected section's rows filtered by the search bar. A blank
+// query keeps the order the rows were added in.
+func (m *Model) visible() []target {
+	rows := make([]target, 0, len(m.targets))
+	for _, t := range m.targets {
+		if group(t) == m.section {
+			rows = append(rows, t)
+		}
+	}
+	return fuzzyFilter(rows, m.search.Value(), func(t target) string { return t.label })
+}
+
+// sideWidth is the sidebar's share of the width: a fixed strip from 12 to 18
+// columns, shrinking on terminals narrower than the strip can hold.
+func sideWidth(w int) int {
+	side := min(max(w/5, 12), 18)
+	if w < 20 {
+		side = max(w/2, 4)
+	}
+	return max(min(side, w-3), 1)
 }
 
 // win is the visible slice [off:end) of total rows in a window of n rows, from
-// the scroll offset. A column shorter than the window shows all of itself, so
-// paging to the end lands on the end of every column.
+// the scroll offset; a list shorter than the window shows all of itself.
 func (m *Model) win(total, n int) (off, end int) {
 	if n <= 0 {
 		return 0, 0
@@ -308,96 +272,145 @@ func (m *Model) win(total, n int) (off, end int) {
 	return off, min(off+n, total)
 }
 
-// tableBody renders the rows side by side, one column per group, or as the one
-// list on a terminal too narrow to split.
-func (m *Model) tableBody(n, w int) []string {
+// mainPane renders the sidebar and the right pane as n full-width lines: the
+// search bar on the first line, then the visible users.
+func (m *Model) mainPane(n, w int) []string {
 	if n <= 0 {
 		return nil
 	}
-	if w < colMinWidth {
-		return m.targetLines(n, w)
-	}
-	colW := colWidth(w)
-	cols := [3][]string{}
-	for g := range 3 {
-		cols[g] = m.colLines(g, n, colW)
-	}
-	out := make([]string, 0, n)
-	for r := 0; r < n; r++ {
-		parts := make([]string, 0, len(cols))
-		for _, col := range cols {
-			parts = append(parts, padRight(col[r], colW))
+	sideW := sideWidth(w)
+	rightW := max(w-sideW-3, 1)
+	rows := m.visible()
+	off, end := m.win(len(rows), n-1)
+	right := make([]string, n)
+	right[0] = m.searchLine(rightW, off, end, len(rows))
+
+	withSize := rightW >= 60
+	nameW := nameWidth(rows, rightW, withSize)
+	for i := 1; i < n; i++ {
+		switch {
+		case len(rows) > 0 && off+i-1 < end:
+			right[i] = cut(m.rowLine(rows[off+i-1], nameW, withSize), rightW)
+		case len(rows) == 0 && i == 1:
+			right[i] = cut(ghostStyle.Render(m.emptyRows()), rightW)
 		}
-		out = append(out, strings.Join(parts, strings.Repeat(" ", colGap)))
 	}
-	return out
-}
 
-// colLines is one column's visible rows, padded so the caller can join the
-// columns blindly.
-func (m *Model) colLines(g, n, colW int) []string {
-	col := m.column(g)
-	off, end := m.win(len(col), n)
 	out := make([]string, 0, n)
-	for _, t := range col[off:end] {
-		out = append(out, m.colRow(t, colW))
-	}
-	for len(out) < n {
-		out = append(out, "")
+	for i := range n {
+		line := padRight(m.sideEntry(i), sideW) + " │ " + padRight(right[i], rightW)
+		out = append(out, cut(line, w))
 	}
 	return out
 }
 
-// colRow is the cue, the label and the timer in one column. The cue stays: the
-// header cannot say auto, REC or remux. The size column is dropped for width.
-func (m *Model) colRow(t target, colW int) string {
-	word, style := m.phaseCell(t)
-	nameW := max(colW-phaseWidth-10, 6)
-	line := padRight(style.Render(clip(word, phaseWidth)), phaseWidth) + " " +
-		style.Render(padRight(clip(t.label, nameW), nameW)) + " " +
-		padLeft(m.timer(t), 8)
-	return cut(line, colW)
+// sideEntry is one sidebar line: the three groups with their totals, marked on
+// the selected one, then blank lines.
+func (m *Model) sideEntry(i int) string {
+	if i < 0 || i >= len(groupNames) {
+		return ""
+	}
+	label := fmt.Sprintf("%s %d", groupNames[i], m.groupCount(i))
+	if i == m.section {
+		return titleStyle.Render("▸ " + label)
+	}
+	return ghostStyle.Render("  " + label)
 }
 
-// targetLines sizes the name column from the longest label instead of from the
-// terminal, so the numbers stay next to the names on a wide window.
-func (m *Model) targetLines(n, w int) []string {
-	if n <= 0 {
+// emptyRows is the message the right pane shows when the selected section has
+// no rows matching the search.
+func (m *Model) emptyRows() string {
+	if len(m.targets) == 0 {
+		return emptyState
+	}
+	if strings.TrimSpace(m.search.Value()) != "" {
+		return "no match"
+	}
+	return "no " + groupNames[m.section] + " targets"
+}
+
+// searchLine draws the search input and the right-aligned visible range. It
+// picks a compact range when the full one would squeeze the search field.
+func (m *Model) searchLine(w, off, end, total int) string {
+	label := ""
+	if total > 0 {
+		minField := min(lipgloss.Width(m.search.Prompt)+lipgloss.Width(m.search.Placeholder), max(w/2, 6))
+		cands := rangeLabels(off, end, total)
+		for _, c := range cands {
+			if w-lipgloss.Width(c)-1 >= minField {
+				label = c
+				break
+			}
+		}
+		if label == "" && len(cands) > 0 {
+			if c := cands[len(cands)-1]; w-lipgloss.Width(c)-1 >= 4 {
+				label = c
+			}
+		}
+	}
+	fieldW := w
+	if label != "" {
+		fieldW = max(w-lipgloss.Width(label)-1, 1)
+	}
+	m.search.Width = max(fieldW-lipgloss.Width(m.search.Prompt), 1)
+	field := padRight(cut(m.search.View(), fieldW), fieldW)
+	if label == "" {
+		return cut(field, w)
+	}
+	return field + " " + hintStyle.Render(padLeft(label, max(w-fieldW-1, 1)))
+}
+
+// rangeLabels orders the visible-range spellings from full to compact, with
+// scroll arrows first so they survive while there is room.
+func rangeLabels(off, end, total int) []string {
+	if total <= 0 {
 		return nil
 	}
-	withSize := w >= 60
+	var bases []string
+	if off == 0 && end == total {
+		bases = []string{fmt.Sprintf("%d", total)}
+	} else {
+		bases = []string{
+			fmt.Sprintf("%d-%d of %d", off+1, end, total),
+			fmt.Sprintf("%d-%d/%d", off+1, end, total),
+		}
+	}
+	out := make([]string, 0, len(bases)+1)
+	for _, b := range bases {
+		cue := b
+		if off > 0 {
+			cue = "▴ " + cue
+		}
+		if end < total {
+			cue += " ▾"
+		}
+		if cue != b {
+			out = append(out, cue)
+		}
+		out = append(out, b)
+	}
+	if off > 0 || end < total {
+		out = append(out, fmt.Sprintf("%d/%d", end, total))
+	}
+	return out
+}
+
+// nameWidth sizes the name column from the visible labels and the terminal,
+// capped at 28.
+func nameWidth(rows []target, w int, withSize bool) int {
+	need := 8
+	for _, t := range rows {
+		need = max(need, len([]rune(t.label)))
+	}
 	fixed := 17
 	if withSize {
 		fixed = 26
 	}
-	nameW := min(max(m.nameNeed(), 8), max(w-fixed, 8))
-
-	out := make([]string, 0, n)
-	if len(m.targets) == 0 {
-		out = append(out, ghostStyle.Render(clip(emptyState, w)))
-	}
-	off, end := m.win(len(m.targets), n)
-	for _, t := range m.targets[off:end] {
-		out = append(out, m.rowLine(t, nameW, withSize))
-	}
-	for len(out) < n {
-		out = append(out, "")
-	}
-	return out
-}
-
-// nameNeed is the widest label on screen. The column is capped at 28 so one
-// long url cannot push the phase and size columns off the table.
-func (m *Model) nameNeed() int {
-	need := 8
-	for _, t := range m.targets {
-		need = max(need, len([]rune(t.label)))
-	}
-	return min(need, 28)
+	return min(min(need, 28), max(w-fixed, 8))
 }
 
 // rowLine is the indent, label, phase, timer and size in fixed columns, so the
-// table stays a table while names come and go.
+// list stays aligned while names come and go.
 func (m *Model) rowLine(t target, nameW int, withSize bool) string {
 	word, style := m.phaseCell(t)
 	line := "  " + padRight(clip(t.label, nameW), nameW) + " " +

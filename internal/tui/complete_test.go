@@ -462,12 +462,12 @@ func TestCompCompactFrameCommands(t *testing.T) {
 	if strings.Contains(v, "1-0") {
 		t.Fatal("compact frame must not show a zero-row range")
 	}
-	if !strings.Contains(v, "targets 1-1 of 30") {
+	if !strings.Contains(v, "1-1 of 30") {
 		t.Fatalf("view must show the one-row range, got:\n%s", v)
 	}
 	titleAt := -1
 	for i, line := range lines {
-		if strings.Contains(line, "targets 1-1 of 30") {
+		if strings.Contains(line, "1-1 of 30") {
 			titleAt = i
 			break
 		}
@@ -487,8 +487,8 @@ func TestCompCompactFrameCommands(t *testing.T) {
 	if !strings.Contains(v, "(1/20)") {
 		t.Fatalf("overflow row must stay accurate:\n%s", v)
 	}
-	if got := m.listTitle(0); got != "targets" {
-		t.Fatalf("listTitle(0) = %q, want targets", got)
+	if got := rangeLabels(0, 1, 30); len(got) == 0 || got[0] != "1-1 of 30 ▾" {
+		t.Fatalf("rangeLabels = %q, want the full overflow label first", got)
 	}
 }
 
@@ -518,12 +518,12 @@ func TestCompCompactFrameArgs(t *testing.T) {
 	if strings.Contains(v, "1-0") {
 		t.Fatal("compact frame must not show a zero-row range")
 	}
-	if !strings.Contains(v, "targets 1-1 of 30") {
+	if !strings.Contains(v, "1-1 of 30") {
 		t.Fatalf("view must show the one-row range, got:\n%s", v)
 	}
 	titleAt := -1
 	for i, line := range lines {
-		if strings.Contains(line, "targets 1-1 of 30") {
+		if strings.Contains(line, "1-1 of 30") {
 			titleAt = i
 			break
 		}

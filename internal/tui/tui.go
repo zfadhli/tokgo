@@ -102,6 +102,7 @@ type Model struct {
 	now    time.Time
 
 	settings settings
+	section  int // selected sidebar group: idle, polling or live
 
 	targets      []target
 	byName       map[string]int
@@ -125,12 +126,14 @@ type Model struct {
 	ctx          context.Context
 	users        []string
 
-	input   textinput.Model
-	history []string
-	histPos int
-	pick    *picker     // open target chooser; nil when closed
-	queue   *queue      // open poll queue; nil when closed
-	comp    *completion // open completion dropdown; nil when closed
+	input     textinput.Model
+	search    textinput.Model
+	searching bool
+	history   []string
+	histPos   int
+	pick      *picker     // open target chooser; nil when closed
+	queue     *queue      // open poll queue; nil when closed
+	comp      *completion // open completion dropdown; nil when closed
 
 	makeRunner func(config.Config, telegram.Config) controller
 	ctrl       controller
@@ -154,6 +157,13 @@ func New(version string, uploads telegram.Config, cookies map[string]string, in 
 	m.input.CharLimit = 400
 	m.input.Width = 40
 	m.input.Focus()
+	m.search = textinput.New()
+	m.search.Prompt = "⌕ "
+	m.search.Placeholder = "search users"
+	m.search.CharLimit = 64
+	m.search.Width = 30
+	m.search.PromptStyle = ghostStyle
+	m.search.PlaceholderStyle = hintStyle
 	return m
 }
 
@@ -314,6 +324,9 @@ func (m *Model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	}
+	if m.searching {
+		return m, m.searchKey(msg)
+	}
 	switch msg.String() {
 	case "esc":
 		if m.ctrl != nil {
@@ -340,6 +353,18 @@ func (m *Model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "tab":
 		m.complete()
 		return m, nil
+	case "ctrl+f":
+		m.focusSearch()
+		return m, nil
+	case "left", "right":
+		if m.input.Value() == "" {
+			if msg.String() == "left" {
+				m.moveSection(-1)
+			} else {
+				m.moveSection(1)
+			}
+			return m, nil
+		}
 	case "ctrl+p":
 		m.comp = nil
 		m.openPicker()
@@ -388,13 +413,68 @@ func (m *Model) recall(delta int) {
 	m.input.SetValue(m.history[next])
 }
 
-// scrollTable moves the table window one page. The offset is clamped to the
-// longest column, so a page past the end lands on the end and a page back from
-// there returns at once.
+// scrollTable moves the visible list one page, clamping to the selected
+// section's filtered row count.
 func (m *Model) scrollTable(dir int) {
 	w, h := m.size()
 	rows, _, _ := m.budget(w, h)
-	m.top = min(max(m.top+dir*max(rows, 1), 0), max(m.tallest(w)-rows, 0))
+	m.top = min(max(m.top+dir*max(rows, 1), 0), max(len(m.visible())-rows, 0))
+}
+
+// focusSearch moves typing from the command line to the search bar.
+func (m *Model) focusSearch() {
+	m.comp = nil
+	m.searching = true
+	m.search.Focus()
+	m.input.Blur()
+}
+
+// leaveSearch hands typing back to the command line, optionally clearing the
+// query and returning the list to the top.
+func (m *Model) leaveSearch(clear bool) {
+	m.searching = false
+	if clear {
+		m.search.SetValue("")
+		m.top = 0
+	}
+	m.search.Blur()
+	m.input.Focus()
+}
+
+// moveSection selects another sidebar group and resets the list window.
+func (m *Model) moveSection(delta int) {
+	m.section = min(max(m.section+delta, 0), len(groupNames)-1)
+	m.top = 0
+}
+
+// searchKey owns keys while the search bar is focused.
+func (m *Model) searchKey(msg tea.KeyMsg) tea.Cmd {
+	switch msg.String() {
+	case "ctrl+f", "enter":
+		m.leaveSearch(false)
+		return nil
+	case "esc", "ctrl+c":
+		m.leaveSearch(true)
+		return nil
+	case "up":
+		m.moveSection(-1)
+		return nil
+	case "down":
+		m.moveSection(1)
+		return nil
+	case "pgup":
+		m.scrollTable(-1)
+		return nil
+	case "pgdown":
+		m.scrollTable(1)
+		return nil
+	case "tab":
+		return nil
+	}
+	var cmd tea.Cmd
+	m.search, cmd = m.search.Update(msg)
+	m.top = 0
+	return cmd
 }
 
 func (m *Model) stopRun() {

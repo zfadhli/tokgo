@@ -75,6 +75,8 @@ func key(s string) tea.KeyMsg {
 		return tea.KeyMsg{Type: tea.KeyCtrlC}
 	case "ctrl+p":
 		return tea.KeyMsg{Type: tea.KeyCtrlP}
+	case "ctrl+f":
+		return tea.KeyMsg{Type: tea.KeyCtrlF}
 	case "ctrl+o":
 		return tea.KeyMsg{Type: tea.KeyCtrlO}
 	case "ctrl+a":
@@ -744,6 +746,8 @@ func TestLongNamesWidenTheList(t *testing.T) {
 	m.ctrl = &fakeCtrl{}
 	m.started = m.now
 	m.applyStatus(app.Status{User: "aljazeeraenglish", Phase: app.PhaseRecording, Bytes: 1 << 20})
+	m.Update(key("right"))
+	m.Update(key("right"))
 	v := m.View()
 	if !strings.Contains(v, "@aljazeeraenglish") {
 		t.Fatalf("the name was clipped at 120 columns:\n%s", v)
@@ -755,9 +759,9 @@ func TestLongNamesWidenTheList(t *testing.T) {
 	}
 }
 
-// TestRowsSitInTheirColumn proves the split is real: each name lands inside the
-// span of its own column header, and the header counts the rows.
-func TestRowsSitInTheirColumn(t *testing.T) {
+// TestSidebarSections pins the sidebar counts, the idle default and section
+// switching from both the search bar and an empty command line.
+func TestSidebarSections(t *testing.T) {
 	m := newModel()
 	m.width, m.height = 100, 24
 	m.list = savedList("alpha", "beta")
@@ -766,50 +770,141 @@ func TestRowsSitInTheirColumn(t *testing.T) {
 	m.applyStatus(app.Status{User: "delta", Phase: app.PhaseRecording})
 
 	lines := strings.Split(m.View(), "\n")
-	if !strings.Contains(lines[2], "idle 2") || !strings.Contains(lines[2], "polling 1") || !strings.Contains(lines[2], "live 1") {
-		t.Fatalf("the header must count each column:\n%s", lines[2])
-	}
-	colW := colWidth(100)
-	spans := map[string][2]int{
-		"@alpha": {0, colW},
-		"@gamma": {colW + colGap, 2*colW + colGap},
-		"@delta": {2*colW + 2*colGap, 100},
-	}
-	for label, span := range spans {
-		found := false
-		for _, line := range lines[3:] {
-			i := strings.Index(line, label)
-			if i < 0 {
-				continue
-			}
-			found = true
-			if i < span[0] || i >= span[1] {
-				t.Fatalf("%s sits at %d, outside its column %v:\n%s", label, i, span, line)
-			}
+	for i, want := range []string{"idle 2", "polling 1", "live 1"} {
+		if !strings.Contains(lines[2+i], want) {
+			t.Fatalf("sidebar line %d missing %q:\n%s", i, want, lines[2+i])
 		}
-		if !found {
-			t.Fatalf("%s is not on screen:\n%s", label, m.View())
+	}
+	v := m.View()
+	for _, want := range []string{"@alpha", "@beta"} {
+		if !strings.Contains(v, want) {
+			t.Fatalf("default idle pane missing %q:\n%s", want, v)
 		}
+	}
+	for _, hidden := range []string{"@gamma", "@delta"} {
+		if strings.Contains(v, hidden) {
+			t.Fatalf("idle pane must not show %q:\n%s", hidden, v)
+		}
+	}
+
+	m.Update(key("ctrl+f"))
+	if !m.searching {
+		t.Fatal("ctrl+f must focus the search bar")
+	}
+	m.Update(key("down"))
+	if m.section != 1 {
+		t.Fatalf("down in search = section %d, want 1", m.section)
+	}
+	v = m.View()
+	if !strings.Contains(v, "@gamma") || strings.Contains(v, "@alpha") {
+		t.Fatalf("polling pane must show gamma only:\n%s", v)
+	}
+	m.Update(key("down"))
+	m.Update(key("enter"))
+	if m.searching || m.section != 2 {
+		t.Fatalf("after down+enter: searching=%v section=%d", m.searching, m.section)
+	}
+	if v := m.View(); !strings.Contains(v, "@delta") || strings.Contains(v, "@gamma") {
+		t.Fatalf("live pane must show delta only:\n%s", v)
+	}
+
+	m.Update(key("right"))
+	if m.section != 2 {
+		t.Fatalf("right must clamp at live, got %d", m.section)
+	}
+	m.Update(key("left"))
+	if m.section != 1 {
+		t.Fatalf("right from an empty input = section %d, want 1", m.section)
+	}
+	m.input.SetValue("x")
+	m.Update(key("right"))
+	if m.section != 1 {
+		t.Fatalf("left/right with text must leave the section alone, got %d", m.section)
 	}
 }
 
-// TestTerminalRowsReturnToIdle proves a finished target does not hold a live
-// column slot.
+// TestSearchFiltersUsers proves typing in the search bar filters the selected
+// section without reaching the command line, and esc restores the list.
+func TestSearchFiltersUsers(t *testing.T) {
+	m := newModel()
+	m.width, m.height = 100, 24
+	m.list = savedList("alpha", "alpine", "beta")
+	m.syncRows()
+
+	m.Update(key("ctrl+f"))
+	m.top = 2
+	for _, r := range "al" {
+		m.Update(key(string(r)))
+	}
+	if got := m.search.Value(); got != "al" {
+		t.Fatalf("search = %q, want al", got)
+	}
+	if m.top != 0 {
+		t.Fatalf("search edit must reset the scroll, top = %d", m.top)
+	}
+	if got := m.input.Value(); got != "" {
+		t.Fatalf("search typing leaked into command input: %q", got)
+	}
+	v := m.View()
+	if strings.Contains(v, "@beta") {
+		t.Fatalf("filtered list must hide beta:\n%s", v)
+	}
+	for _, want := range []string{"@alpha", "@alpine"} {
+		if !strings.Contains(v, want) {
+			t.Fatalf("filtered list missing %q:\n%s", want, v)
+		}
+	}
+	m.Update(key("esc"))
+	if m.searching || m.search.Value() != "" {
+		t.Fatalf("esc: searching=%v value=%q", m.searching, m.search.Value())
+	}
+	if v := m.View(); !strings.Contains(v, "@beta") {
+		t.Fatalf("esc must restore the list:\n%s", v)
+	}
+}
+
+// TestSearchEmptyMessages pins the no-match and empty-section lines.
+func TestSearchEmptyMessages(t *testing.T) {
+	m := newModel()
+	m.width, m.height = 100, 24
+	m.list = savedList("alpha")
+	m.syncRows()
+	m.applyStatus(app.Status{User: "gamma", Phase: app.PhaseWaiting})
+
+	m.Update(key("ctrl+f"))
+	for _, r := range "zzz" {
+		m.Update(key(string(r)))
+	}
+	if v := m.View(); !strings.Contains(v, "no match") {
+		t.Fatalf("missing no match line:\n%s", v)
+	}
+	m.Update(key("esc"))
+	m.Update(key("ctrl+f"))
+	m.Update(key("down"))
+	m.Update(key("down"))
+	if v := m.View(); !strings.Contains(v, "no live targets") {
+		t.Fatalf("missing empty live line:\n%s", v)
+	}
+}
+
+// TestTerminalRowsReturnToIdle proves a finished target returns to idle while a
+// recording target stays live.
 func TestTerminalRowsReturnToIdle(t *testing.T) {
 	m := newModel()
 	m.width, m.height = 100, 24
 	m.applyStatus(app.Status{User: "done", Phase: app.PhaseDone})
 	m.applyStatus(app.Status{User: "rec", Phase: app.PhaseRecording})
 	lines := strings.Split(m.View(), "\n")
-	if !strings.Contains(lines[2], "idle 1") || !strings.Contains(lines[2], "live 1") {
+	if !strings.Contains(lines[2], "idle 1") || !strings.Contains(lines[4], "live 1") {
 		t.Fatalf("a done target must count as idle:\n%s", lines[2])
 	}
-	colW := colWidth(100)
-	if i := strings.Index(lines[3], "@done"); i < 0 || i >= colW {
-		t.Fatalf("the done row must sit in the idle column:\n%s", lines[3])
+	if !strings.Contains(lines[3], "@done") || strings.Contains(m.View(), "@rec") {
+		t.Fatalf("the done row must sit in the idle pane:\n%s", m.View())
 	}
-	if i := strings.Index(lines[3], "@rec"); i < 2*colW+2*colGap {
-		t.Fatalf("the recording row must sit in the live column:\n%s", lines[3])
+	m.Update(key("right"))
+	m.Update(key("right"))
+	if !strings.Contains(m.View(), "@rec") || strings.Contains(m.View(), "@done") {
+		t.Fatalf("the recording row must sit in the live pane:\n%s", m.View())
 	}
 }
 
@@ -886,9 +981,9 @@ func TestWaitingCountsDownToTheNextPoll(t *testing.T) {
 	}
 }
 
-// TestTableSpansHalfAndScrolls pins the table window: it grows to half the
-// screen instead of stopping at eight rows, each column says when it is clipped,
-// and a page moves the window and stops at the end.
+// TestTableSpansHalfAndScrolls pins the user window: it grows to half the
+// screen instead of stopping at eight rows, the search line says when the list
+// is clipped, and a page moves the window and stops at the end.
 func TestTableSpansHalfAndScrolls(t *testing.T) {
 	m := newModel()
 	m.width, m.height = 100, 24
@@ -899,11 +994,11 @@ func TestTableSpansHalfAndScrolls(t *testing.T) {
 
 	rows, _, _ := m.budget(100, 24)
 	if rows != 11 {
-		t.Fatalf("rows = %d, want 11: half of 24, less the column header", rows)
+		t.Fatalf("rows = %d, want 11: half of 24, less the search line", rows)
 	}
 	lines := strings.Split(m.View(), "\n")
-	if !strings.Contains(lines[2], "idle 30 ▾") {
-		t.Fatalf("the idle column must say it is clipped below:\n%s", lines[2])
+	if !strings.Contains(lines[2], "idle 30") || !strings.Contains(lines[2], "1-11 of 30") || !strings.Contains(lines[2], "▾") {
+		t.Fatalf("the search line must show the clipped range:\n%s", lines[2])
 	}
 	if !strings.Contains(lines[3], "@u00") {
 		t.Fatalf("the window must start at the first row:\n%s", lines[3])
@@ -914,15 +1009,15 @@ func TestTableSpansHalfAndScrolls(t *testing.T) {
 	if strings.Contains(lines[3], "@u00") || !strings.Contains(lines[3], "@u11") {
 		t.Fatalf("pgdown must move the window one page:\n%s", lines[3])
 	}
-	if !strings.Contains(lines[2], "▴") {
-		t.Fatalf("the column must say it is clipped above:\n%s", lines[2])
+	if !strings.Contains(lines[2], "▴") || !strings.Contains(lines[2], "12-22 of 30") {
+		t.Fatalf("the search line must say it is clipped above:\n%s", lines[2])
 	}
 
 	for i := 0; i < 5; i++ {
 		m.Update(key("pgdown"))
 	}
 	lines = strings.Split(m.View(), "\n")
-	if !strings.Contains(lines[2], "idle 30 ▴") || strings.Contains(lines[2], "▾") {
+	if !strings.Contains(lines[2], "▴") || strings.Contains(lines[2], "▾") {
 		t.Fatalf("the window must stop at the end:\n%s", lines[2])
 	}
 	if !strings.Contains(lines[13], "@u29") {
@@ -935,8 +1030,8 @@ func TestTableSpansHalfAndScrolls(t *testing.T) {
 	}
 }
 
-// TestNarrowListScrolls proves the folded list scrolls too, with the visible
-// range in its title.
+// TestNarrowListScrolls proves a narrow terminal keeps the range on the search
+// line and scrolls the user window.
 func TestNarrowListScrolls(t *testing.T) {
 	m := newModel()
 	m.width, m.height = 60, 24
@@ -944,12 +1039,12 @@ func TestNarrowListScrolls(t *testing.T) {
 		m.list = append(m.list, saved{user: fmt.Sprintf("u%02d", i)})
 	}
 	m.syncRows()
-	if got := strings.Split(m.View(), "\n")[2]; got != "targets 1-11 of 30" {
-		t.Fatalf("title = %q, want targets 1-11 of 30", got)
+	if got := strings.Split(m.View(), "\n")[2]; !strings.Contains(got, "1-11 of 30") {
+		t.Fatalf("search line = %q, want the visible range", got)
 	}
 	m.Update(key("pgdown"))
-	if got := strings.Split(m.View(), "\n")[2]; got != "targets 12-22 of 30" {
-		t.Fatalf("title after a page = %q, want targets 12-22 of 30", got)
+	if got := strings.Split(m.View(), "\n")[2]; !strings.Contains(got, "12-22 of 30") {
+		t.Fatalf("search line after a page = %q, want the next range", got)
 	}
 }
 
