@@ -49,22 +49,6 @@ func (f *fakeLiveness) RoomStatus(_ context.Context, roomID string) (tiktok.Room
 	return tiktok.RoomStatus{Live: false}, nil
 }
 
-func (f *fakeLiveness) total() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	sum := 0
-	for _, n := range f.polls {
-		sum += n
-	}
-	return sum
-}
-
-func (f *fakeLiveness) users() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return len(f.polls)
-}
-
 // countUser is the poll count of one registered name.
 func (f *fakeLiveness) countUser(user string) int {
 	f.mu.Lock()
@@ -98,24 +82,21 @@ func (r *roomed) RoomIDForUser(_ context.Context, user string) (string, error) {
 	return "room-" + user, nil
 }
 
-func TestPoolCapsPollsAcrossTargets(t *testing.T) {
-	const tick = 25 * time.Millisecond
-	const window = 200 * time.Millisecond
-	users := []string{"a", "b", "c", "d", "e"}
+// TestTargetsPollIndependently proves every target owns its loop and its own
+// timer: the cadence of one target no longer waits on how many others are
+// saved, which is what a shared pacer broke.
+func TestTargetsPollIndependently(t *testing.T) {
+	const tick = 50 * time.Millisecond
+	const window = 500 * time.Millisecond
 
 	fake := newFakeLiveness(t)
-	_, cancel := startRun(t, fake, tick, users)
+	startRun(t, fake, tick, []string{"a", "b"})
 	time.Sleep(window)
-	cancel()
 
-	if got := fake.users(); got != len(users) {
-		t.Fatalf("polled %d of %d targets in %v, want every target seen once", got, len(users), window)
-	}
-	// One turn per tick is the ceiling; the two extra turns cover the immediate
-	// first grant and scheduling slack.
-	ceiling := 1 + int(window/tick) + 2
-	if got := fake.total(); got > ceiling {
-		t.Fatalf("polls = %d in %v at a %v tick, want at most %d: the pool must not scale with targets", got, window, tick, ceiling)
+	for _, user := range []string{"a", "b"} {
+		if got := fake.countUser(user); got < 3 {
+			t.Fatalf("@%s polled %d times in %v at a %v tick, want at least 3: each target owns its timer", user, got, window, tick)
+		}
 	}
 }
 
@@ -129,7 +110,7 @@ func TestDarkTargetBacksOff(t *testing.T) {
 
 	got := fake.countUser("dark")
 	if bare := 1 + int(window/tick); got > bare/4 {
-		t.Fatalf("polls = %d in %v, want well under the %d a bare pool allows", got, window, bare)
+		t.Fatalf("polls = %d in %v, want well under the %d a bare timer allows", got, window, bare)
 	}
 	if got < 4 {
 		t.Fatalf("polls = %d in %v, want the target checked at least a few times", got, window)

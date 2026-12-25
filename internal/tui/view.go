@@ -32,6 +32,8 @@ var (
 	okStyle     = lipgloss.NewStyle().Foreground(okCol).Bold(true)
 	badStyle    = lipgloss.NewStyle().Foreground(badCol).Bold(true)
 	hintStyle   = lipgloss.NewStyle().Foreground(dimCol)
+	boxStyle    = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(accent).Padding(0, 1)
+	cursorStyle = lipgloss.NewStyle().Reverse(true)
 )
 
 const (
@@ -56,9 +58,12 @@ func (m *Model) size() (int, int) {
 	return m.width, m.height
 }
 
-// hintLine shows what tab would complete while a command is being typed, and
-// the key reminder otherwise.
+// hintLine shows the dropdown keys while one is open, what tab would complete
+// while a command is being typed, and the key reminder otherwise.
 func (m *Model) hintLine() string {
+	if m.comp != nil {
+		return hintStyle.Render(m.compHint())
+	}
 	cands := m.candidates(m.input.Value())
 	if len(cands) == 0 {
 		return hintStyle.Render(keysHint)
@@ -71,7 +76,8 @@ func (m *Model) hintLine() string {
 func (m *Model) View() string {
 	w, h := m.size()
 	m.input.Width = max(w-3, 1)
-	rows, activity, spacer := m.budget(w, h)
+	comp := m.compLines(w, compHeight(h))
+	rows, activity, spacer := m.budget(w, h-len(comp))
 
 	lines := make([]string, 0, h)
 	lines = append(lines, cut(m.header(w), w), rule(w))
@@ -87,11 +93,9 @@ func (m *Model) View() string {
 	lines = append(lines, make([]string, spacer)...)
 	lines = append(lines, ghostStyle.Render("activity"))
 	lines = append(lines, m.logTail(activity, w)...)
-	lines = append(lines,
-		rule(w),
-		cut(m.input.View(), w),
-		cut(m.hintLine(), w),
-	)
+	lines = append(lines, rule(w), cut(m.input.View(), w))
+	lines = append(lines, comp...)
+	lines = append(lines, cut(m.hintLine(), w))
 	for i := range lines {
 		lines[i] = cut(lines[i], w)
 	}
@@ -103,6 +107,7 @@ func (m *Model) View() string {
 	for len(lines) < h {
 		lines = append(lines, "")
 	}
+	lines = m.overlay(lines, w, h)
 	return strings.Join(lines, "\n")
 }
 
@@ -151,7 +156,7 @@ func (m *Model) headerRight(w int) string {
 		if m.finishing {
 			lead = warnStyle.Render("stopping") + hintStyle.Render(" · ")
 		}
-		// The pool cadence only earns its width while rows queue for a turn; with
+		// The cadence only earns its width while rows wait for a check; with
 		// nothing waiting the line stays what it always was.
 		cadence := ui.Duration(m.runPoll)
 		clock := ui.Clock(m.clock())
@@ -271,6 +276,9 @@ func (m *Model) tableHead(rows, w int) string {
 
 // listTitle is the single list's title, with the visible range when it scrolls.
 func (m *Model) listTitle(rows int) string {
+	if rows <= 0 {
+		return "targets"
+	}
 	off, end := m.win(len(m.targets), rows)
 	if off == 0 && end == len(m.targets) {
 		return "targets"
@@ -453,7 +461,7 @@ func (m *Model) timer(t target) string {
 		return ""
 	case t.phase == app.PhaseWaiting:
 		// The runner names this target's own due time before every poll, so the
-		// row counts to its turn in the pool; with no due time yet, the pool tick
+		// row counts to its own due time; with no due time yet, the run tick
 		// from the moment the wait began is the best guess.
 		left := m.runPoll
 		if t.next.IsZero() {

@@ -10,8 +10,8 @@ type Config struct {
 	RoomID            string
 	Once              bool // record a single attempt instead of waiting for the account to go live
 	AutomaticInterval int  // minutes between liveness polls, the legacy knob; PollInterval wins
-	// PollInterval is the gap between two liveness polls of the whole pool: one
-	// target is polled per interval, however many targets the run has.
+	// PollInterval is the gap between two liveness checks of one target: every
+	// target polls on its own timer at that cadence.
 	PollInterval   time.Duration
 	Duration       int // minutes; 0 means no cap
 	OutputDir      string

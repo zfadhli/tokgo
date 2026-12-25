@@ -32,7 +32,7 @@ const maxLogLines = 2000
 // does not fire every liveness lookup from one address at once.
 const autoStagger = 10 * time.Second
 
-// defaultPoll is the pool tick the flags default to, in seconds. The screen
+// defaultPoll is the poll cadence the flags default to, in seconds. The screen
 // keeps the same default, so a saved file with no knob and a bare launch agree.
 const defaultPoll = 15
 
@@ -71,7 +71,7 @@ type target struct {
 type settings struct {
 	once     bool
 	duration int
-	poll     int // seconds between liveness polls, the pool tick
+	poll     int // seconds between liveness polls of one target
 	output   string
 	proxy    string
 	telegram bool
@@ -116,7 +116,7 @@ type Model struct {
 	logs         []logLine
 	started      time.Time
 	ended        time.Time
-	runPoll      time.Duration // the in-flight run's pool tick, not next-run settings
+	runPoll      time.Duration // the in-flight run's per-target cadence, not next-run settings
 	finishing    bool
 	quitAfter    bool // a quit is waiting for the run to remux and return
 	result       error
@@ -128,6 +128,9 @@ type Model struct {
 	input   textinput.Model
 	history []string
 	histPos int
+	pick    *picker     // open target chooser; nil when closed
+	queue   *queue      // open poll queue; nil when closed
+	comp    *completion // open completion dropdown; nil when closed
 
 	makeRunner func(config.Config, telegram.Config) controller
 	ctrl       controller
@@ -244,6 +247,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.ctx = nil
 		m.users = nil
 		m.finishing = false
+		// A finished run closes the queue too: the popup outlives the run it
+		// reads, so it must not be left showing a schedule nobody keeps.
+		m.queue = nil
 		if m.quitAfter {
 			m.quit = true
 			return m, tea.Quit
@@ -277,6 +283,37 @@ func (m *Model) appendLog(line logLine) {
 }
 
 func (m *Model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.queue != nil {
+		return m, m.queueKey(msg)
+	}
+	if m.pick != nil {
+		return m, m.pickKey(msg)
+	}
+	// The open dropdown owns its keys before the global bindings and the
+	// input: esc only closes it and never stops a run.
+	if m.comp != nil {
+		switch msg.String() {
+		case "up":
+			m.moveComp(-1)
+			return m, nil
+		case "down":
+			m.moveComp(1)
+			return m, nil
+		case "pgup":
+			m.moveComp(-compRows)
+			return m, nil
+		case "pgdown":
+			m.moveComp(compRows)
+			return m, nil
+		case "enter":
+			return m, m.compAccept(true)
+		case "tab":
+			return m, m.compAccept(false)
+		case "esc", "ctrl+c":
+			m.comp = nil
+			return m, nil
+		}
+	}
 	switch msg.String() {
 	case "esc":
 		if m.ctrl != nil {
@@ -303,15 +340,25 @@ func (m *Model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "tab":
 		m.complete()
 		return m, nil
+	case "ctrl+p":
+		m.comp = nil
+		m.openPicker()
+		return m, nil
+	case "ctrl+o":
+		m.comp = nil
+		m.openQueue()
+		return m, nil
 	}
 
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
 	m.compIdx = 0
+	m.refreshComp()
 	return m, cmd
 }
 
 func (m *Model) submit() tea.Cmd {
+	m.comp = nil
 	line := strings.TrimSpace(m.input.Value())
 	if line == "" {
 		return nil
@@ -328,6 +375,7 @@ func (m *Model) submit() tea.Cmd {
 }
 
 func (m *Model) recall(delta int) {
+	m.comp = nil
 	if len(m.history) == 0 {
 		return
 	}
@@ -392,7 +440,7 @@ func (m *Model) launch(names []string) error {
 	m.now = now
 	m.runPoll = cfg.PollInterval
 	if m.runPoll <= 0 {
-		// An unset tick is the pool's own default, so the row countdown and the
+		// An unset tick falls back to the default, so the row countdown and the
 		// header agree with the runner instead of reading zero seconds.
 		m.runPoll = defaultPoll * time.Second
 	}
@@ -822,6 +870,8 @@ var commands = []command{
 	{"add", "<name,...>", "save names to the list, and add them to a live run"},
 	{"autostart", "<name> [off]", "start this target when tokgo tui opens, off to stop that"},
 	{"start", "<name|all>", "start one saved target, or every saved target 10s apart"},
+	{"pick", "", "choose saved targets in a popup, space marks · enter starts"},
+	{"queue", "", "the targets waiting for a check, and when"},
 	{"restart", "<name>", "stop one target, let it remux, then start it again"},
 	{"remove", "<name>", "take one target off the saved list"},
 	{"drop", "<name>", "stop one target, keep it in the list"},
@@ -860,26 +910,9 @@ func (m *Model) candidates(value string) []string {
 		return nil
 	}
 	var out []string
-	names := func() {
-		for _, user := range m.usernames() {
-			if strings.HasPrefix(user, arg) {
-				out = append(out, name+" "+user)
-			}
-		}
-	}
-	switch name {
-	case "/start", "/stop":
-		if strings.HasPrefix("all", arg) {
-			out = append(out, name+" all")
-		}
-		names()
-	case "/restart", "/remove", "/drop", "/add", "/autostart":
-		names()
-	case "/telegram":
-		for _, mode := range []string{"on", "off"} {
-			if strings.HasPrefix(mode, arg) {
-				out = append(out, "/telegram "+mode)
-			}
+	for _, v := range m.argValues(strings.TrimPrefix(name, "/")) {
+		if strings.HasPrefix(v, arg) {
+			out = append(out, name+" "+v)
 		}
 	}
 	return out
@@ -946,6 +979,10 @@ func (m *Model) command(line string) tea.Cmd {
 		}
 	case "autostart":
 		m.setAutostart(rest)
+	case "pick":
+		m.openPicker()
+	case "queue":
+		m.openQueue()
 	case "start":
 		if rest == "" {
 			m.warn("start needs a username or all")

@@ -73,6 +73,28 @@ func key(s string) tea.KeyMsg {
 		return tea.KeyMsg{Type: tea.KeyPgDown}
 	case "ctrl+c":
 		return tea.KeyMsg{Type: tea.KeyCtrlC}
+	case "ctrl+p":
+		return tea.KeyMsg{Type: tea.KeyCtrlP}
+	case "ctrl+o":
+		return tea.KeyMsg{Type: tea.KeyCtrlO}
+	case "ctrl+a":
+		return tea.KeyMsg{Type: tea.KeyCtrlA}
+	case "ctrl+x":
+		return tea.KeyMsg{Type: tea.KeyCtrlX}
+	case "ctrl+d":
+		return tea.KeyMsg{Type: tea.KeyCtrlD}
+	case "ctrl+g":
+		return tea.KeyMsg{Type: tea.KeyCtrlG}
+	case "backspace":
+		return tea.KeyMsg{Type: tea.KeyBackspace}
+	case "left":
+		return tea.KeyMsg{Type: tea.KeyLeft}
+	case "right":
+		return tea.KeyMsg{Type: tea.KeyRight}
+	case "home":
+		return tea.KeyMsg{Type: tea.KeyHome}
+	case "end":
+		return tea.KeyMsg{Type: tea.KeyEnd}
 	default:
 		return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}
 	}
@@ -239,7 +261,7 @@ func TestSettingsCommands(t *testing.T) {
 }
 
 // TestIntervalTakesSeconds pins the unit: /interval reads seconds and renders
-// the pool flag, so the value the command validated is the value the run gets.
+// the poll flag, so the value the command validated is the value the run gets.
 func TestIntervalTakesSeconds(t *testing.T) {
 	m := newModel()
 	submit(m, "/interval 20")
@@ -836,7 +858,7 @@ func TestWaitingCountdownRenews(t *testing.T) {
 }
 
 // TestWaitingCountsDownToTheNextPoll proves the row counts to its own due time
-// and clamps at zero while the pool turn is late, falling back to the pool tick
+// and clamps at zero while the check is late, falling back to the run tick
 // before the first due time has arrived.
 func TestWaitingCountsDownToTheNextPoll(t *testing.T) {
 	m := newModel()
@@ -844,7 +866,7 @@ func TestWaitingCountsDownToTheNextPoll(t *testing.T) {
 
 	m.applyStatus(app.Status{User: "a", Phase: app.PhaseWaiting})
 	if got := m.timer(m.targets[0]); got != "-00:15" {
-		t.Fatalf("no due time must fall back to the pool tick: %q", got)
+		t.Fatalf("no due time must fall back to the run tick: %q", got)
 	}
 
 	m.applyStatus(app.Status{User: "a", Phase: app.PhaseWaiting, Next: m.now.Add(8 * time.Second)})
@@ -957,7 +979,7 @@ func TestLayoutFitsTheTerminal(t *testing.T) {
 			}
 			return m
 		}},
-		{"waiting pool", func() *Model {
+		{"waiting rows", func() *Model {
 			m := newModel()
 			m.ctrl = &fakeCtrl{}
 			m.started = m.now
@@ -2171,5 +2193,417 @@ func TestStopCompletesNames(t *testing.T) {
 	got := m.candidates("/stop ")
 	if !slices.Equal(got, []string{"/stop all", "/stop alpha"}) {
 		t.Fatalf("candidates = %q", got)
+	}
+}
+
+// TestPickerFilters narrows the rows and the header count as the filter is
+// typed, keeping the saved order.
+func TestPickerFilters(t *testing.T) {
+	m := newModel()
+	m.list = savedList("alpha", "beta", "alpine", "gamma")
+	m.syncRows()
+
+	submit(m, "/pick")
+	if m.pick == nil {
+		t.Fatal("/pick must open the picker")
+	}
+	if got := m.picked(); !slices.Equal(got, []string{"alpha", "beta", "alpine", "gamma"}) {
+		t.Fatalf("empty filter rows = %q, want the whole list", got)
+	}
+	if v := m.View(); !strings.Contains(v, "targets 4 · 0 marked") {
+		t.Fatalf("header must count every saved target:\n%s", v)
+	}
+
+	for _, r := range "al" {
+		m.Update(key(string(r)))
+	}
+	if got := m.picked(); !slices.Equal(got, []string{"alpha", "alpine"}) {
+		t.Fatalf("filtered rows = %q, want [alpha alpine]", got)
+	}
+	v := m.View()
+	for _, want := range []string{"targets 2 · 0 marked", `filter "al"`} {
+		if !strings.Contains(v, want) {
+			t.Fatalf("header missing %q:\n%s", want, v)
+		}
+	}
+}
+
+// TestPickerMarksAndStarts proves space marks rows across filter edits and
+// enter starts exactly the marks, in the saved order.
+func TestPickerMarksAndStarts(t *testing.T) {
+	m := newModel()
+	m.userPath = filepath.Join(t.TempDir(), "targets.txt")
+	ctrl := &fakeCtrl{}
+	m.makeRunner = func(config.Config, telegram.Config) controller { return ctrl }
+	m.list = savedList("alpha", "beta", "gamma", "delta")
+	m.syncRows()
+
+	m.openPicker()
+	m.Update(key("down"))
+	m.Update(key(" "))
+	if !m.pick.marked["beta"] {
+		t.Fatalf("space must mark the cursor row: %v", m.pick.marked)
+	}
+	for _, r := range "del" {
+		m.Update(key(string(r)))
+	}
+	m.Update(key(" "))
+	if !m.pick.marked["delta"] {
+		t.Fatalf("marks must survive a filter edit: %v", m.pick.marked)
+	}
+	_, cmd := m.Update(key("enter"))
+	if m.pick != nil {
+		t.Fatal("enter must close the picker")
+	}
+	if !slices.Equal(m.users, []string{"beta", "delta"}) {
+		t.Fatalf("run users = %q, want the marked names in list order", m.users)
+	}
+	if cmd == nil {
+		t.Fatal("enter must start the run")
+	}
+}
+
+// TestPickerStartsCursorRow proves an unmarked picker starts only the row under
+// the cursor.
+func TestPickerStartsCursorRow(t *testing.T) {
+	m := newModel()
+	m.userPath = filepath.Join(t.TempDir(), "targets.txt")
+	ctrl := &fakeCtrl{}
+	m.makeRunner = func(config.Config, telegram.Config) controller { return ctrl }
+	m.list = savedList("alpha", "beta", "gamma")
+	m.syncRows()
+
+	m.openPicker()
+	m.Update(key("down"))
+	m.Update(key("down"))
+	m.Update(key("enter"))
+	if !slices.Equal(m.users, []string{"gamma"}) {
+		t.Fatalf("run users = %q, want the cursor row only", m.users)
+	}
+}
+
+// TestPickerEscapeKeepsTheRun pins the rule: closing the popup never stops the
+// run underneath it.
+func TestPickerEscapeKeepsTheRun(t *testing.T) {
+	m := newModel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.ctrl = &fakeCtrl{}
+	m.ctx, m.cancel = ctx, cancel
+
+	m.openPicker()
+	m.Update(key("esc"))
+	if m.pick != nil {
+		t.Fatal("esc must close the picker")
+	}
+	if m.ctrl == nil || m.finishing || ctx.Err() != nil {
+		t.Fatal("esc in the picker must not touch the run")
+	}
+
+	m.openPicker()
+	m.Update(key("ctrl+c"))
+	if m.pick != nil {
+		t.Fatal("ctrl+c must close the picker")
+	}
+	if m.ctrl == nil || m.finishing || ctx.Err() != nil {
+		t.Fatal("ctrl+c in the picker must not stop the run")
+	}
+}
+
+// TestPickerCursorClamps walks both ends and keeps the cursor row inside the
+// popup with more targets than rows.
+func TestPickerCursorClamps(t *testing.T) {
+	m := newModel()
+	m.width, m.height = 80, 24
+	users := make([]string, 40)
+	for i := range users {
+		users[i] = fmt.Sprintf("user%02d", i)
+	}
+	m.list = savedList(users...)
+	m.syncRows()
+	m.openPicker()
+
+	m.Update(key("up"))
+	if m.pick.cur != 0 {
+		t.Fatalf("up at the top = %d, want 0", m.pick.cur)
+	}
+	m.Update(key("end"))
+	if m.pick.cur != 39 {
+		t.Fatalf("end = %d, want the last row 39", m.pick.cur)
+	}
+	m.Update(key("down"))
+	if m.pick.cur != 39 {
+		t.Fatalf("down at the end = %d, want 39", m.pick.cur)
+	}
+	if v := m.View(); !strings.Contains(v, "user39") {
+		t.Fatalf("the cursor row must be on screen:\n%s", v)
+	}
+	if m.pick.top != 23 {
+		t.Fatalf("top = %d, want 23 so the cursor row is visible", m.pick.top)
+	}
+	m.Update(key("pgup"))
+	if m.pick.cur != 22 {
+		t.Fatalf("pgup = %d, want one page back", m.pick.cur)
+	}
+	m.Update(key("home"))
+	m.View()
+	if m.pick.cur != 0 || m.pick.top != 0 {
+		t.Fatalf("home = cur %d top %d, want 0 0", m.pick.cur, m.pick.top)
+	}
+}
+
+// TestOverlayFitsTheFrame pins the compositor: exactly h lines, none wider
+// than w, whatever the popup and the saved list do.
+func TestOverlayFitsTheFrame(t *testing.T) {
+	for _, tc := range []struct{ w, h int }{{90, 24}, {40, 12}, {20, 8}} {
+		for _, n := range []int{0, 40} {
+			t.Run(fmt.Sprintf("%dx%d/%d", tc.w, tc.h, n), func(t *testing.T) {
+				m := newModel()
+				m.width, m.height = tc.w, tc.h
+				users := make([]string, n)
+				for i := range users {
+					users[i] = fmt.Sprintf("user%02d", i)
+				}
+				m.list = savedList(users...)
+				m.syncRows()
+				m.openPicker()
+
+				v := m.View()
+				lines := strings.Split(v, "\n")
+				if len(lines) != tc.h {
+					t.Fatalf("%d lines, want %d\n%s", len(lines), tc.h, v)
+				}
+				for i, line := range lines {
+					if got := lipgloss.Width(line); got > tc.w {
+						t.Fatalf("line %d is %d wide, want <= %d\n%s", i+1, got, tc.w, v)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestPickerRemove takes the marks off the saved list and persists what is
+// left.
+func TestPickerRemove(t *testing.T) {
+	m := newModel()
+	m.userPath = filepath.Join(t.TempDir(), "targets.txt")
+	m.list = savedList("alpha", "beta", "gamma")
+	m.syncRows()
+
+	m.openPicker()
+	m.Update(key(" "))
+	m.Update(key("down"))
+	m.Update(key(" "))
+	m.Update(key("ctrl+d"))
+
+	if got := names(m.list); !slices.Equal(got, []string{"beta"}) {
+		t.Fatalf("list = %q, want [beta]", got)
+	}
+	if got := loadTargets(m.userPath); !slices.Equal(got, savedList("beta")) {
+		t.Fatalf("saved = %q, want [beta]", names(got))
+	}
+	if m.pick == nil {
+		t.Fatal("removing keeps the picker open")
+	}
+	if m.pick.cur != 0 {
+		t.Fatalf("cursor = %d, want 0 after the list shrank", m.pick.cur)
+	}
+	if len(m.pick.marked) != 0 {
+		t.Fatalf("removed names keep no mark: %v", m.pick.marked)
+	}
+}
+
+func TestPickerTogglesAutostart(t *testing.T) {
+	m := newModel()
+	m.userPath = filepath.Join(t.TempDir(), "targets.txt")
+	m.list = savedList("alpha", "beta")
+	m.syncRows()
+
+	m.openPicker()
+	m.Update(key("ctrl+g"))
+	if len(m.list) == 0 || !m.list[0].auto {
+		t.Fatalf("cursor row did not join the autostart group: %+v", m.list)
+	}
+	if r, ok := m.byName["alpha"]; !ok || !m.targets[r].auto {
+		t.Fatalf("the table row did not follow the group: %+v", m.targets)
+	}
+	if got := loadTargets(m.userPath); len(got) == 0 || !got[0].auto {
+		t.Fatalf("saved file did not keep the star: %+v", got)
+	}
+
+	m.Update(key("ctrl+g"))
+	if m.list[0].auto {
+		t.Fatal("a second ctrl+g leaves the group")
+	}
+	if m.pick == nil {
+		t.Fatal("the toggle keeps the picker open")
+	}
+}
+
+// queueTarget is one row for the poll queue tests: a phase and the time it is
+// due to be checked next, if it has one yet.
+func queueTarget(user string, phase app.Phase, next time.Time) target {
+	return target{user: user, label: statusLabel(user), phase: phase, next: next}
+}
+
+// queueModel is a screen with a run in flight and the given rows.
+func queueModel(rows ...target) *Model {
+	m := newModel()
+	m.ctrl = &fakeCtrl{}
+	m.targets = rows
+	m.byName = make(map[string]int, len(rows))
+	for i, t := range rows {
+		m.byName[t.user] = i
+	}
+	return m
+}
+
+// TestQueueOrdersByDueTime pins the order rows are reached in: never polled
+// comes first, then the earliest due time.
+func TestQueueOrdersByDueTime(t *testing.T) {
+	m := queueModel(
+		queueTarget("delta", app.PhaseWaiting, queueClock().Add(30*time.Second)),
+		queueTarget("alpha", app.PhaseWaiting, queueClock().Add(90*time.Second)),
+		queueTarget("charlie", app.PhaseQueued, time.Time{}),
+		queueTarget("bravo", app.PhaseResolving, queueClock().Add(12*time.Second)),
+		queueTarget("echo", app.PhaseRecording, time.Time{}),
+	)
+	got := make([]string, 0, 5)
+	for _, row := range m.queued() {
+		got = append(got, row.user)
+	}
+	if want := []string{"charlie", "bravo", "delta", "alpha"}; !slices.Equal(got, want) {
+		t.Fatalf("queue order = %q, want %q", got, want)
+	}
+}
+
+// queueClock is the model clock the queue rows are built against.
+func queueClock() time.Time { return time.Unix(1700000000, 0) }
+
+// TestQueueShowsCheckTimes renders the popup and proves a row carries both the
+// gap to the check and the wall clock it lands on.
+func TestQueueShowsCheckTimes(t *testing.T) {
+	next := queueClock().Add(12 * time.Second)
+	m := queueModel(
+		queueTarget("alpha", app.PhaseWaiting, queueClock().Add(40*time.Second)),
+		queueTarget("bravo", app.PhaseWaiting, next),
+	)
+	m.width, m.height = 90, 24
+	m.openQueue()
+	if m.queue == nil {
+		t.Fatal("/queue must open the popup while a run is in flight")
+	}
+
+	v := m.View()
+	for _, want := range []string{"in 12s", next.Local().Format("15:04:05")} {
+		if !strings.Contains(v, want) {
+			t.Fatalf("row missing %q:\n%s", want, v)
+		}
+	}
+}
+
+// TestQueueNarrowKeepsTheGap proves the gap to the check survives a popup too
+// narrow for the wall clock, and that the clock is dropped whole instead of
+// being clipped into a different time.
+func TestQueueNarrowKeepsTheGap(t *testing.T) {
+	next := queueClock().Add(9*time.Minute + 20*time.Second)
+	m := queueModel(queueTarget("beyondthepress", app.PhaseWaiting, next))
+	m.width, m.height = 46, 16
+	m.openQueue()
+
+	v := m.View()
+	if !strings.Contains(v, "in 9min 20s") {
+		t.Fatalf("narrow row lost the gap:\n%s", v)
+	}
+	if strings.Contains(v, "03:58") {
+		t.Fatalf("a clipped clock must not render at 46 columns:\n%s", v)
+	}
+}
+
+// TestQueueCountdownClamps proves a due time already past reads due rather than
+// a negative countdown.
+func TestQueueCountdownClamps(t *testing.T) {
+	m := queueModel(queueTarget("alpha", app.PhaseWaiting, queueClock().Add(-5*time.Second)))
+	m.width, m.height = 90, 24
+	m.openQueue()
+
+	v := m.View()
+	if !strings.Contains(v, "due") {
+		t.Fatalf("a past due time must read due:\n%s", v)
+	}
+	if strings.Contains(v, "in -") {
+		t.Fatalf("a past due time must not count down below zero:\n%s", v)
+	}
+}
+
+// TestQueueNeedsARun proves the popup refuses to open with no run to read.
+func TestQueueNeedsARun(t *testing.T) {
+	m := newModel()
+	m.openQueue()
+	if m.queue != nil {
+		t.Fatal("no run in flight must not open the queue")
+	}
+	if !strings.Contains(logText(m), "no run in flight") {
+		t.Fatalf("opening it with no run must warn:\n%s", logText(m))
+	}
+}
+
+// TestQueueClosesWithTheRun proves a finished run cannot leave the popup over a
+// run that is gone.
+func TestQueueClosesWithTheRun(t *testing.T) {
+	m := queueModel(queueTarget("alpha", app.PhaseWaiting, queueClock().Add(12*time.Second)))
+	m.openQueue()
+	if m.queue == nil {
+		t.Fatal("the queue must be open first")
+	}
+	m.Update(runDoneMsg{})
+	if m.queue != nil {
+		t.Fatal("runDoneMsg must close the queue")
+	}
+}
+
+// TestQueueEscapeKeepsTheRun pins the rule the picker also holds: closing the
+// popup never stops the run under it.
+func TestQueueEscapeKeepsTheRun(t *testing.T) {
+	m := queueModel(queueTarget("alpha", app.PhaseWaiting, queueClock().Add(12*time.Second)))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.ctx, m.cancel = ctx, cancel
+
+	m.openQueue()
+	m.Update(key("esc"))
+	if m.queue != nil {
+		t.Fatal("esc must close the queue")
+	}
+	if m.ctrl == nil || m.finishing || ctx.Err() != nil {
+		t.Fatal("esc in the queue must not touch the run")
+	}
+}
+
+// TestQueueOverlayFitsTheFrame pins the compositor for the second popup: exactly
+// h lines, none wider than w.
+func TestQueueOverlayFitsTheFrame(t *testing.T) {
+	for _, tc := range []struct{ w, h int }{{90, 24}, {40, 12}, {20, 8}} {
+		t.Run(fmt.Sprintf("%dx%d", tc.w, tc.h), func(t *testing.T) {
+			rows := make([]target, 40)
+			for i := range rows {
+				rows[i] = queueTarget(fmt.Sprintf("user%02d", i), app.PhaseWaiting, queueClock().Add(time.Duration(i)*time.Second))
+			}
+			m := queueModel(rows...)
+			m.width, m.height = tc.w, tc.h
+			m.openQueue()
+
+			v := m.View()
+			lines := strings.Split(v, "\n")
+			if len(lines) != tc.h {
+				t.Fatalf("%d lines, want %d\n%s", len(lines), tc.h, v)
+			}
+			for i, line := range lines {
+				if got := lipgloss.Width(line); got > tc.w {
+					t.Fatalf("line %d is %d wide, want <= %d\n%s", i+1, got, tc.w, v)
+				}
+			}
+		})
 	}
 }

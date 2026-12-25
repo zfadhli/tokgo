@@ -30,7 +30,7 @@ written. Press it twice to abort immediately and keep the raw `.ts` segments.
 ## What a run looks like
 
 ```text
-tokgo v0.3.0 — TikTok LIVE recorder
+tokgo v0.3.1 — TikTok LIVE recorder
 https://github.com/zfadhli/tokgo · MIT License
 
   target  @skynews · record once
@@ -68,7 +68,7 @@ and motion: a spinner prints once as `o recording..` and the tags stay plain.
 | `-user <NAMES>`, `-u` | Username(s), comma separated, `@` optional |
 | `-room_id <ID>` | Numeric room id, bypasses username resolution |
 | `-once` | Record a single attempt instead of waiting for the account to go live |
-| `-poll_interval <SEC>` | Seconds between liveness polls, shared by every target (default 15, minimum 1) |
+| `-poll_interval <SEC>` | Seconds between liveness checks of one target (default 15, minimum 1) |
 | `-automatic_interval <MIN>` | Legacy: minutes between liveness polls; overrides `-poll_interval` when passed |
 | `-duration <MINUTES>` | Total capture budget per session, 0 for no cap |
 | `-output <DIR>`, `-o` | Output directory (default: current directory) |
@@ -85,16 +85,26 @@ usernames record concurrently in whichever mode is selected.
 
 ## Modes
 
-By default the run keeps one poll in flight at a time, from a pool of every
-target, at most one poll per `-poll_interval` seconds (15 by default). The rate
-therefore does not grow with the number of targets: fifty names cost the same
-requests per minute as one. A target that stays offline backs off after each
-missed check, from one tick to fifteen minutes, so a pool of mostly dark names
-is nearly free; a target that just streamed is checked again at once. Each check
-is two lookups, a room id and a room status.
+By default every target owns a timer: it is checked for liveness every
+`-poll_interval` seconds (15 by default) until a stream starts, records it, then
+waits again. Two targets are checked twice per interval and fifty are checked
+fifty times, so the request rate grows with the saved list rather than being
+paced by one shared clock.
 
-That fifteen minute ceiling bounds detection latency when an account goes live,
-so lower `-poll_interval` to catch the first minutes of a stream at the price of
+A target that stays offline backs off: after each missed check the gap doubles,
+from one tick up to a hard ten minute ceiling. A target that just streamed is
+checked again at once. Jitter keeps targets that started together from staying
+in lockstep, and it only ever shortens the wait, so ten minutes is a ceiling and
+not a floor: an account dark for days is checked about twelve times an hour.
+Each check is two lookups, a room id and a room status.
+
+Fifty dark names at steady state cost about 600 requests an hour, six checks per
+name times two requests, against about 2000 an hour from the old three minute
+per-target timer. What the shared pacer got wrong is that detection latency
+depends on each target's own backoff, never on how many other names are saved.
+
+The ten minute ceiling bounds detection latency when an account goes live, so
+lower `-poll_interval` to catch the first minutes of a stream at the price of
 more requests.
 
 A recording lasts until the stream ends, the room goes offline, `-duration` is
@@ -115,11 +125,11 @@ tokgo tui
 One screen, like a terminal assistant: the targets in three columns, idle, polling
 and live, the runner's log under them, an input line pinned to the bottom, and
 every command typed where the cursor is. Nothing switches screens. While targets
-wait, the header names the pool cadence and how many rows are queued for the next
-check, and each waiting row counts down to its own poll.
+wait, the header names the cadence they poll at and how many of them are waiting,
+and each waiting row counts down to its own due time.
 
 ```text
-tokgo 0.3.0 · monitor           ● 1 recording · 3 targets · poll 15s · 1 waiting · 00:12
+tokgo 0.3.1 · monitor           ● 1 recording · 3 targets · poll 15s · 1 waiting · 00:12
 ────────────────────────────────────────────────────────────────────────────────────────
 idle 1                        polling 1                     live 1
 idle   @donut_ntp.…           wait   @natgeo        -00:14  REC    @aljazeerae…    00:12
@@ -130,7 +140,9 @@ activity
   ▶ aljazeeraenglish=20261030_004845
 ────────────────────────────────────────────────────────────────────────────────────────
 › /start al
-tab  /start all · /start aljazeeraenglish
+→ all  every saved target
+  @aljazeeraenglish
+up/down select · tab/enter fill · esc close
 ```
 
 `/add` saves a name, `/start` records it. The list outlives the session: the
@@ -150,14 +162,40 @@ a dozen names do not all ask TikTok for a room id from one address at once.
 `/start <name>` is immediate, and `/stop <name|all>` clears whatever is still
 queued: one target, or the whole group.
 
-Tab completes a command name or a saved username, and the hint line under the
-input shows what tab would fill.
+Typing `/` opens a completion dropdown under the input: every command in table
+order at once, filtered live as you type, with `up`/`down` moving the selection
+and `pgup`/`pgdown` paging it. `tab` fills the selected command and moves on to
+its arguments when it takes any; `enter` does the same for a name-taking
+command, while a command without arguments runs at once. `/start` offers `all`
+and the saved targets that are idle, the other name commands offer the saved and
+live names they accept, and `/telegram` offers `on` and `off`. In an argument
+dropdown, `tab` or `enter` fills the line and leaves it for a second `enter` to
+submit. `esc` closes the dropdown and keeps what you typed, and the hint line
+under the input shows the keys in use. Tab still fills the longest shared prefix
+and cycles the candidates while no dropdown is open.
+
+`ctrl+p` or `/pick` opens the saved list as a popup over the screen: all of it at
+once, scrolled, instead of the column's share of it. Typing filters, `space` marks
+a row and moves on, and the marks survive a filter change, so a few names can be
+gathered from different corners of a long list. `enter` starts the marked names,
+or the row under the cursor when nothing is marked; against a live run the same
+names are added to it. `ctrl+d` removes the selection from the saved list,
+`ctrl+g` flips its autostart membership, `ctrl+a` and `ctrl+x` mark all or none,
+and `esc` closes the popup without touching the run.
+
+`/queue` or `ctrl+o` opens the poll queue as a popup: every target still waiting
+for its liveness check, sorted by the time it is due, with the next check
+counted down and its wall clock beside it. The count and the poll interval sit in
+the header, so a long queue is one screen instead of a column of countdowns.
+`pgup`/`pgdown` scroll it, and `esc` closes it without touching the run.
 
 | Command | Meaning |
 |---|---|
 | `/add <name,...>` | save targets, and add them to a live run |
 | `/autostart <name> [off]` | start this target on the next `tokgo tui`; `off` returns it to manual |
 | `/start <name\|all>` | start one saved target now, or every saved target 10s apart |
+| `/pick` | choose saved targets in a popup, `ctrl+p` opens it too |
+| `/queue` | the targets waiting for their next liveness check, and when; `ctrl+o` opens it too |
 | `/restart <name>` | stop one target, remux it, then start it again |
 | `/remove <name>` | take one target off the saved list, stopping it if it runs |
 | `/config` | show the settings the next run will use, cookie included as a mask |
@@ -177,11 +215,12 @@ Settings changes apply to the next run and say so if one is in flight; nothing i
 restarted behind your back. The knobs are saved to
 `~/.config/tokgo/settings.json`, so `/output <dir>` is still set on the next
 launch. `/restart` is the one command that does restart something, and only
-after the old capture has been remuxed. `up`/`down` walk the lines you submitted,
-`pgup`/`pgdown` page the target table, and `esc` stops a run or clears the line.
+after the old capture has been remuxed. `up`/`down` walk the lines you submitted, `pgup`/`pgdown` page the target table,
+and `esc` closes an open dropdown, stops a run, or clears the line.
 `/quit` is the only way out: it stops the run and leaves when the last remux
 returned, so the screen cannot abandon a capture; type it twice if a remux hangs.
-Ctrl-C is not bound here, so a stray one cannot abandon a remux. Validation goes
+Ctrl-C closes an open dropdown and is otherwise unbound, so a stray one cannot
+abandon a remux. Validation goes
 through the same parser the flags use, so a command cannot accept a combination
 the CLI would reject.
 

@@ -40,7 +40,6 @@ type Runner struct {
 	tasks  map[string]context.CancelFunc
 	errs   map[string]error // per-target result, for the single-target return path
 	multi  bool             // more than one target registered in this run
-	pool   *pool            // the run's shared poll pacer
 	// registered counts every successful launch, so a run only takes the
 	// multi-target path once a second target actually exists.
 	registered int
@@ -184,10 +183,11 @@ func (r *Runner) capture(ctx context.Context, target, user, roomID string) (stri
 }
 
 // automatic waits for the account to go live, records it, then waits again.
-// One poll costs two requests and every target of the run shares one pool, so
-// at most one target is polled per tick. A target that stays dark sleeps out
-// its backoff before taking a turn, which leaves the pool to the targets that
-// are worth a check.
+// Every target owns its loop and its own timer, so N targets cost N checks per
+// tick and one target's cadence never waits on how many others are saved. What
+// keeps a dark target cheap is its backoff, not a shared pacer: after each miss
+// the gap doubles up to backoffCap, so a name offline for days is checked about
+// twelve times an hour. One poll costs two requests.
 func (r *Runner) automatic(ctx context.Context, target string) (string, error) {
 	r.emit(Status{User: target, Phase: PhaseResolving})
 	user, _, err := r.resolve(ctx, target, r.cfg.RoomID)
@@ -199,7 +199,9 @@ func (r *Runner) automatic(ctx context.Context, target string) (string, error) {
 	}
 
 	tick := r.cfg.PollInterval
-	pool := r.currentPool()
+	if tick <= 0 {
+		tick = 15 * time.Second
+	}
 	file := ""
 	misses := 0
 	gap := time.Duration(0)
@@ -207,9 +209,6 @@ func (r *Runner) automatic(ctx context.Context, target string) (string, error) {
 	for {
 		r.emit(Status{User: target, Phase: PhaseWaiting, Detail: detail, Next: time.Now().Add(gap)})
 		if gap > 0 && !wait(ctx, "waiting for next stream..", gap) {
-			return file, nil
-		}
-		if !pool.next(ctx) {
 			return file, nil
 		}
 		detail = ""
@@ -253,13 +252,6 @@ func (r *Runner) automatic(ctx context.Context, target string) (string, error) {
 		misses++
 		gap = backoffGap(tick, misses)
 	}
-}
-
-// currentPool is the poll pacer of the run in flight.
-func (r *Runner) currentPool() *pool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.pool
 }
 
 // wait shows the poll or the retry on the spinner for the whole sleep.
