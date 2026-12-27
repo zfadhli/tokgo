@@ -46,12 +46,9 @@ func splice(base []string, w, h, left, top, pw int, lines []string) []string {
 	return out
 }
 
-// overlay draws whichever popup is open over the finished frame.
+// overlay draws the open popup over the finished frame.
 func (m *Model) overlay(base []string, w, h int) []string {
-	switch {
-	case m.queue != nil:
-		return m.queueOverlay(base, w, h)
-	case m.pick != nil:
+	if m.pick != nil {
 		return m.pickOverlay(base, w, h)
 	}
 	return base
