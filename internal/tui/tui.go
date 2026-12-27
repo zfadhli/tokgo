@@ -106,14 +106,16 @@ type Model struct {
 
 	targets      []target
 	byName       map[string]int
-	list         []saved   // saved targets, in the order they were added
-	pendingStart []string  // names waiting for their stagger window
-	nextStart    time.Time // when the next queued start is due
-	userPath     string    // where list persists; "" disables saving
-	settingsPath string    // where the input-line knobs persist; "" disables saving
-	restarting   []string  // targets to start again once their run is gone
-	compIdx      int       // cycling index into the live completion set
-	top          int       // first table row on screen; the table scrolls past half a screen
+	list         []saved         // saved targets, in the order they were added
+	pendingStart []string        // names waiting for their stagger window
+	nextStart    time.Time       // when the next queued start is due
+	userPath     string          // where list persists; "" disables saving
+	settingsPath string          // where the input-line knobs persist; "" disables saving
+	restarting   []string        // targets to start again once their run is gone
+	compIdx      int             // cycling index into the live completion set
+	top          int             // first table row on screen; the table scrolls past half a screen
+	cur          int             // cursor row index into m.visible()
+	marked       map[string]bool // usernames marked with space, kept across filter edits
 	logs         []logLine
 	started      time.Time
 	ended        time.Time
@@ -132,7 +134,6 @@ type Model struct {
 	history   []string
 	histPos   int
 	pick      *picker     // open target chooser; nil when closed
-	queue     *queue      // open poll queue; nil when closed
 	comp      *completion // open completion dropdown; nil when closed
 
 	makeRunner func(config.Config, telegram.Config) controller
@@ -150,6 +151,7 @@ func New(version string, uploads telegram.Config, cookies map[string]string, in 
 		settings:   settings{poll: defaultPoll},
 		runPoll:    defaultPoll * time.Second,
 		byName:     make(map[string]int),
+		marked:     map[string]bool{},
 		makeRunner: defaultRunner,
 	}
 	m.input = textinput.New()
@@ -233,6 +235,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.input.Width = max(msg.Width-3, 1)
+		m.clampPane()
 		return m, nil
 
 	case event:
@@ -257,9 +260,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.ctx = nil
 		m.users = nil
 		m.finishing = false
-		// A finished run closes the queue too: the popup outlives the run it
-		// reads, so it must not be left showing a schedule nobody keeps.
-		m.queue = nil
 		if m.quitAfter {
 			m.quit = true
 			return m, tea.Quit
@@ -293,9 +293,6 @@ func (m *Model) appendLog(line logLine) {
 }
 
 func (m *Model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	if m.queue != nil {
-		return m, m.queueKey(msg)
-	}
 	if m.pick != nil {
 		return m, m.pickKey(msg)
 	}
@@ -336,19 +333,28 @@ func (m *Model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.input.SetValue("")
 		m.histPos = len(m.history)
 		return m, nil
-	case "up":
+	case "alt+up":
 		m.recall(-1)
 		return m, nil
-	case "down":
+	case "alt+down":
 		m.recall(1)
 		return m, nil
+	case "up":
+		m.moveCursor(-1)
+		return m, nil
+	case "down":
+		m.moveCursor(1)
+		return m, nil
 	case "pgup":
-		m.scrollTable(-1)
+		m.pageCursor(-1)
 		return m, nil
 	case "pgdown":
-		m.scrollTable(1)
+		m.pageCursor(1)
 		return m, nil
 	case "enter":
+		if m.input.Value() == "" {
+			return m, m.actSelection()
+		}
 		return m, m.submit()
 	case "tab":
 		m.complete()
@@ -369,10 +375,31 @@ func (m *Model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.comp = nil
 		m.openPicker()
 		return m, nil
-	case "ctrl+o":
-		m.comp = nil
-		m.openQueue()
-		return m, nil
+	case " ":
+		if m.input.Value() == "" {
+			m.toggleMark()
+			return m, nil
+		}
+	case "ctrl+a":
+		if m.input.Value() == "" {
+			m.markAll()
+			return m, nil
+		}
+	case "ctrl+x":
+		if m.input.Value() == "" {
+			m.marked = map[string]bool{}
+			return m, nil
+		}
+	case "ctrl+d":
+		if m.input.Value() == "" {
+			m.paneRemove()
+			return m, nil
+		}
+	case "ctrl+g":
+		if m.input.Value() == "" {
+			m.paneAuto()
+			return m, nil
+		}
 	}
 
 	var cmd tea.Cmd
@@ -413,12 +440,154 @@ func (m *Model) recall(delta int) {
 	m.input.SetValue(m.history[next])
 }
 
-// scrollTable moves the visible list one page, clamping to the selected
-// section's filtered row count.
-func (m *Model) scrollTable(dir int) {
+// panePage is one page of user rows: what the budget gives the pane, at least
+// one row.
+func (m *Model) panePage() int {
 	w, h := m.size()
 	rows, _, _ := m.budget(w, h)
-	m.top = min(max(m.top+dir*max(rows, 1), 0), max(len(m.visible())-rows, 0))
+	return max(rows, 1)
+}
+
+// moveCursor steps the pane cursor one row, clamped to the visible rows, and
+// pulls the window over it.
+func (m *Model) moveCursor(delta int) {
+	rows := m.visible()
+	m.cur = min(max(m.cur+delta, 0), max(len(rows)-1, 0))
+	m.keepVisible()
+}
+
+// pageCursor moves the cursor and the visible window one pane page, both
+// clamped, with the cursor kept visible.
+func (m *Model) pageCursor(dir int) {
+	rows := m.visible()
+	page := m.panePage()
+	m.cur = min(max(m.cur+dir*page, 0), max(len(rows)-1, 0))
+	m.top = min(max(m.top+dir*page, 0), max(len(rows)-page, 0))
+	m.keepVisible()
+}
+
+// keepVisible pulls the window over the cursor after either one moved, then
+// clamps the window to the row set.
+func (m *Model) keepVisible() {
+	rows := m.visible()
+	page := m.panePage()
+	if m.cur < m.top {
+		m.top = m.cur
+	} else if m.cur >= m.top+page {
+		m.top = m.cur - page + 1
+	}
+	m.top = min(max(m.top, 0), max(len(rows)-page, 0))
+}
+
+// clampPane keeps the cursor and the window legal after rows appeared, vanished
+// or the frame changed.
+func (m *Model) clampPane() {
+	rows := m.visible()
+	m.cur = min(max(m.cur, 0), max(len(rows)-1, 0))
+	m.keepVisible()
+}
+
+// paneSelection is the action set: the marks when there are any, otherwise the
+// row under the cursor. Marked names come back in saved-list order, then any
+// marked name only the run holds, in target order. A row without a username
+// yields none.
+func (m *Model) paneSelection() []string {
+	if len(m.marked) > 0 {
+		out := make([]string, 0, len(m.marked))
+		for _, s := range m.list {
+			if m.marked[s.user] {
+				out = append(out, s.user)
+			}
+		}
+		for _, t := range m.targets {
+			if t.user != "" && m.marked[t.user] && m.findSaved(t.user) < 0 {
+				out = append(out, t.user)
+			}
+		}
+		return out
+	}
+	rows := m.visible()
+	if m.cur < 0 || m.cur >= len(rows) || rows[m.cur].user == "" {
+		return nil
+	}
+	return []string{rows[m.cur].user}
+}
+
+// actSelection starts the pane selection, the marks when there are any and the
+// cursor row otherwise. The marks clear once the names are on their way.
+func (m *Model) actSelection() tea.Cmd {
+	names := m.paneSelection()
+	if len(names) == 0 {
+		m.warn("nothing selected")
+		return nil
+	}
+	cmd := m.startUsers(names)
+	m.marked = map[string]bool{}
+	return cmd
+}
+
+// toggleMark flips the mark on the cursor row and steps to the next row, the
+// picker's space semantics. A row without a username is only warned about.
+func (m *Model) toggleMark() {
+	rows := m.visible()
+	if len(rows) == 0 {
+		return
+	}
+	i := min(max(m.cur, 0), len(rows)-1)
+	user := rows[i].user
+	if user == "" {
+		m.warn("only usernames can be selected")
+		return
+	}
+	if m.marked[user] {
+		delete(m.marked, user)
+	} else {
+		m.marked[user] = true
+	}
+	m.moveCursor(1)
+}
+
+// markAll marks every visible row that has a username.
+func (m *Model) markAll() {
+	for _, t := range m.visible() {
+		if t.user != "" {
+			m.marked[t.user] = true
+		}
+	}
+}
+
+// paneRemove deletes the pane selection from the saved list, marks included,
+// and keeps the screen open so the rest can go too.
+func (m *Model) paneRemove() {
+	names := m.paneSelection()
+	if len(names) == 0 {
+		m.warn("nothing selected")
+		return
+	}
+	for _, name := range names {
+		m.remove(name)
+		delete(m.marked, name)
+	}
+	m.clampPane()
+}
+
+// paneAuto flips the autostart group membership of the pane selection without
+// starting it, mirroring the picker's ctrl+g. applyAutostart only starts on the
+// command path.
+func (m *Model) paneAuto() {
+	names := m.paneSelection()
+	if len(names) == 0 {
+		m.warn("nothing selected")
+		return
+	}
+	for _, name := range names {
+		if i := m.findSaved(name); i >= 0 && m.list[i].auto {
+			m.applyAutostart(name+" off", false)
+			continue
+		}
+		m.applyAutostart(name, false)
+	}
+	m.clampPane()
 }
 
 // focusSearch moves typing from the command line to the search bar.
@@ -435,7 +604,7 @@ func (m *Model) leaveSearch(clear bool) {
 	m.searching = false
 	if clear {
 		m.search.SetValue("")
-		m.top = 0
+		m.cur, m.top = 0, 0
 	}
 	m.search.Blur()
 	m.input.Focus()
@@ -444,7 +613,14 @@ func (m *Model) leaveSearch(clear bool) {
 // moveSection selects another sidebar group and resets the list window.
 func (m *Model) moveSection(delta int) {
 	m.section = min(max(m.section+delta, 0), len(groupNames)-1)
-	m.top = 0
+	m.cur, m.top = 0, 0
+}
+
+// switchSection wraps around the sidebar groups from the search bar, resetting
+// the list window like any other section change.
+func (m *Model) switchSection(delta int) {
+	m.section = ((m.section+delta)%len(groupNames) + len(groupNames)) % len(groupNames)
+	m.cur, m.top = 0, 0
 }
 
 // searchKey owns keys while the search bar is focused.
@@ -457,23 +633,27 @@ func (m *Model) searchKey(msg tea.KeyMsg) tea.Cmd {
 		m.leaveSearch(true)
 		return nil
 	case "up":
-		m.moveSection(-1)
+		m.moveCursor(-1)
 		return nil
 	case "down":
-		m.moveSection(1)
+		m.moveCursor(1)
 		return nil
 	case "pgup":
-		m.scrollTable(-1)
+		m.pageCursor(-1)
 		return nil
 	case "pgdown":
-		m.scrollTable(1)
+		m.pageCursor(1)
 		return nil
 	case "tab":
+		m.switchSection(1)
+		return nil
+	case "shift+tab":
+		m.switchSection(-1)
 		return nil
 	}
 	var cmd tea.Cmd
 	m.search, cmd = m.search.Update(msg)
-	m.top = 0
+	m.cur, m.top = 0, 0
 	return cmd
 }
 
@@ -739,6 +919,7 @@ func (m *Model) remove(raw string) {
 		return
 	}
 	m.list = slices.Delete(m.list, i, i+1)
+	delete(m.marked, user)
 	m.writeList()
 	m.forgetRestart(user)
 	m.forgetStart(user)
@@ -761,6 +942,7 @@ func (m *Model) dropRow(user string) {
 	for j, t := range m.targets {
 		m.byName[t.user] = j
 	}
+	m.clampPane()
 }
 
 // showConfig prints what the next run would use. The live run keeps the values
@@ -964,7 +1146,6 @@ var commands = []command{
 	{"autostart", "<name> [off]", "start this target now and when tokgo tui opens, off to stop that"},
 	{"start", "<name|all>", "start one saved target, or every saved target 10s apart"},
 	{"pick", "", "choose saved targets in a popup, space marks · enter starts"},
-	{"queue", "", "the targets waiting for a check, and when"},
 	{"restart", "<name>", "stop one target, let it remux, then start it again"},
 	{"remove", "<name>", "take one target off the saved list"},
 	{"drop", "<name>", "stop one target, keep it in the list"},
@@ -1074,8 +1255,6 @@ func (m *Model) command(line string) tea.Cmd {
 		return m.applyAutostart(rest, true)
 	case "pick":
 		m.openPicker()
-	case "queue":
-		m.openQueue()
 	case "start":
 		if rest == "" {
 			m.warn("start needs a username or all")
@@ -1319,6 +1498,7 @@ func (m *Model) applyStatus(s app.Status) tea.Cmd {
 	if s.Bytes > 0 {
 		t.bytes = s.Bytes
 	}
+	m.clampPane()
 	m.resume(s.User, s.Phase)
 	return nil
 }

@@ -1,6 +1,6 @@
 <p align="center">
   <img src="./assets/readme/hero.svg" width="100%"
-       alt="tokgo: a Go CLI and one-screen monitor that records several TikTok live streams at once, targets split into idle, polling and live columns">
+       alt="tokgo: a Go CLI and one-screen monitor that records several TikTok live streams at once, targets split into idle, polling and live sidebar sections">
 </p>
 
 **tokgo** records a TikTok live stream to a playable mp4. It waits for the
@@ -122,27 +122,26 @@ a flapping stream cannot over-record.
 tokgo tui
 ```
 
-One screen, like a terminal assistant: the targets in three columns, idle, polling
-and live, the runner's log under them, an input line pinned to the bottom, and
-every command typed where the cursor is. Nothing switches screens. While targets
-wait, the header names the cadence they poll at and how many of them are waiting,
-and each waiting row counts down to its own due time.
+One screen, like a terminal assistant: a sidebar counts the targets in three
+sections, idle, polling and live, a user pane beside it shows the selected
+section with a search bar, the runner's log sits under them, and an input line
+is pinned to the bottom. Nothing switches screens. While targets wait, the
+header names the cadence they poll at and how many of them are waiting, and
+each waiting row counts down to its own due time.
 
 ```text
-tokgo 0.3.1 · monitor           ● 1 recording · 3 targets · poll 15s · 1 waiting · 00:12
-────────────────────────────────────────────────────────────────────────────────────────
-idle 1                        polling 1                     live 1
-idle   @donut_ntp.…           wait   @natgeo        -00:14  REC    @aljazeerae…    00:12
+tokgo 0.3.1 · monitor                                             idle · 3 saved
+────────────────────────────────────────────────────────────────────────────────
+▸ idle 3         │ ⌕ search users                                              3
+  polling 0      │     @alpha   idle
+  live 0         │ [x] @beta    idle
+                 │     @gamma   idle
+
 activity
-  • @natgeo: the user is not hosting a live stream at the moment
-  • @aljazeeraenglish · room 7699631452921154317 · LIVE
-  • title "Al Jazeera English TikTok LIVE"
-  ▶ aljazeeraenglish=20261030_004845
-────────────────────────────────────────────────────────────────────────────────────────
-› /start al
-→ all  every saved target
-  @aljazeeraenglish
-up/down select · tab/enter fill · esc close
+
+────────────────────────────────────────────────────────────────────────────────
+›
+↑↓ select · space mark · enter start · ctrl+d remove · ctrl+g auto · /quit exit
 ```
 
 `/add` saves a name, `/start` records it. The list outlives the session: the
@@ -175,8 +174,15 @@ submit. `esc` closes the dropdown and keeps what you typed, and the hint line
 under the input shows the keys in use. Tab still fills the longest shared prefix
 and cycles the candidates while no dropdown is open.
 
+`ctrl+f` focuses the search bar and filters the selected section's user pane as
+you type. While search is focused, `up`/`down` move the pane cursor,
+`pgup`/`pgdown` page the list, `tab`/`shift+tab` switch sidebar sections,
+`enter` returns to the command line keeping the filter, and `esc` clears it.
+With the command line empty, `left`/`right` switch sections too, `up`/`down`
+move the pane cursor, and `alt+up`/`alt+down` walk the submitted history.
+
 `ctrl+p` or `/pick` opens the saved list as a popup over the screen: all of it at
-once, scrolled, instead of the column's share of it. Typing filters, `space` marks
+once, scrolled, instead of the pane's share of it. Typing filters, `space` marks
 a row and moves on, and the marks survive a filter change, so a few names can be
 gathered from different corners of a long list. `enter` starts the marked names,
 or the row under the cursor when nothing is marked; against a live run the same
@@ -184,11 +190,13 @@ names are added to it. `ctrl+d` removes the selection from the saved list,
 `ctrl+g` flips its autostart membership without starting it, `ctrl+a` and `ctrl+x` mark all or none,
 and `esc` closes the popup without touching the run.
 
-`/queue` or `ctrl+o` opens the poll queue as a popup: every target still waiting
-for its liveness check, sorted by the time it is due, with the next check
-counted down and its wall clock beside it. The count and the poll interval sit in
-the header, so a long queue is one screen instead of a column of countdowns.
-`pgup`/`pgdown` scroll it, and `esc` closes it without touching the run.
+The user pane has the same selection keys without a popup: `up`/`down` move the
+reversed cursor through the selected section's filtered rows and `space` marks a
+row and moves on. `enter` starts the marked names, or the cursor row when nothing
+is marked. With the command line empty, `ctrl+d` removes the selection, `ctrl+g`
+flips its autostart membership without starting it, and `ctrl+a`/`ctrl+x` mark all
+or none. Marks survive filter and section changes, and the action keys stay with
+the input line while it holds text.
 
 | Command | Meaning |
 |---|---|
@@ -196,7 +204,6 @@ the header, so a long queue is one screen instead of a column of countdowns.
 | `/autostart <name> [off]` | start this target now and on the next `tokgo tui`; `off` returns it to manual without stopping it |
 | `/start <name\|all>` | start one saved target now, or every saved target 10s apart |
 | `/pick` | choose saved targets in a popup, `ctrl+p` opens it too |
-| `/queue` | the targets waiting for their next liveness check, and when; `ctrl+o` opens it too |
 | `/restart <name>` | stop one target, remux it, then start it again |
 | `/remove <name>` | take one target off the saved list, stopping it if it runs |
 | `/config` | show the settings the next run will use, cookie included as a mask |
@@ -216,8 +223,9 @@ Settings changes apply to the next run and say so if one is in flight; nothing i
 restarted behind your back. The knobs are saved to
 `~/.config/tokgo/settings.json`, so `/output <dir>` is still set on the next
 launch. `/restart` is the one command that does restart something, and only
-after the old capture has been remuxed. `up`/`down` walk the lines you submitted, `pgup`/`pgdown` page the target table,
-and `esc` closes an open dropdown, stops a run, or clears the line.
+after the old capture has been remuxed. `alt+up`/`alt+down` walk the lines you
+submitted, `pgup`/`pgdown` page the user pane, and `esc` closes an open
+dropdown, stops a run, or clears the line.
 `/quit` is the only way out: it stops the run and leaves when the last remux
 returned, so the screen cannot abandon a capture; type it twice if a remux hangs.
 Ctrl-C closes an open dropdown and is otherwise unbound, so a stray one cannot
@@ -225,14 +233,13 @@ abandon a remux. Validation goes
 through the same parser the flags use, so a command cannot accept a combination
 the CLI would reject.
 
-Below 72 columns the three columns fold back into one list, which keeps the name,
-the phase, the timer and the size. A target that is done, stopped or failed goes
-back to the idle column, so a live slot never holds a finished capture. The table
-takes what it needs up to half the screen and scrolls past that, with `▴`/`▾` on
-a column header while rows are off screen; the folded list puts its visible range
-in the title instead. The activity pane never takes more than half the screen;
-what it does not use sits as blank space between the table and the log, so the log
-stays pinned to the bottom.
+The sidebar fixes the three section counts beside the user pane. The pane shows
+the selected section filtered by the search bar and scrolls past half the screen,
+with the visible range and `▴`/`▾` on the search line while rows are off screen. A
+target that is done, stopped or failed counts as idle, so live holds only active
+captures. The activity pane never takes more than half the screen; what it does
+not use sits as blank space between the pane and the log, so the log stays pinned
+to the bottom.
 
 ## How it works
 

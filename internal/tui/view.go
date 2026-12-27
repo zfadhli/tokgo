@@ -39,8 +39,9 @@ var (
 const (
 	// phaseWidth is the phase column. The words are cue words, not Phase.String().
 	phaseWidth = 6
-	keysHint   = "enter submit · tab complete · ctrl+f search · /help · /quit exit"
-	searchHint = "up/down group · pgup/pgdn scroll · enter done · esc clear"
+	keysHint   = "enter submit · tab complete · pgup/pgdn page · ctrl+f search · /help · /quit exit"
+	selectHint = "↑↓ select · space mark · enter start · ctrl+d remove · ctrl+g auto · alt+up/down history · /quit exit"
+	searchHint = "up/down move · pgup/pgdn page · tab/shift+tab group · enter done · esc clear"
 	emptyState = "no targets yet · type a username below"
 )
 
@@ -65,6 +66,9 @@ func (m *Model) hintLine() string {
 	}
 	cands := m.candidates(m.input.Value())
 	if len(cands) == 0 {
+		if m.input.Value() == "" {
+			return hintStyle.Render(selectHint)
+		}
 		return hintStyle.Render(keysHint)
 	}
 	return hintStyle.Render("tab  " + strings.Join(cands, " · "))
@@ -278,6 +282,7 @@ func (m *Model) mainPane(n, w int) []string {
 	if n <= 0 {
 		return nil
 	}
+	m.clampPane()
 	sideW := sideWidth(w)
 	rightW := max(w-sideW-3, 1)
 	rows := m.visible()
@@ -290,7 +295,12 @@ func (m *Model) mainPane(n, w int) []string {
 	for i := 1; i < n; i++ {
 		switch {
 		case len(rows) > 0 && off+i-1 < end:
-			right[i] = cut(m.rowLine(rows[off+i-1], nameW, withSize), rightW)
+			line := m.rowLine(rows[off+i-1], nameW, withSize)
+			if off+i-1 == m.cur {
+				right[i] = cursorStyle.Render(padRight(line, rightW))
+			} else {
+				right[i] = cut(line, rightW)
+			}
 		case len(rows) == 0 && i == 1:
 			right[i] = cut(ghostStyle.Render(m.emptyRows()), rightW)
 		}
@@ -402,18 +412,23 @@ func nameWidth(rows []target, w int, withSize bool) int {
 	for _, t := range rows {
 		need = max(need, len([]rune(t.label)))
 	}
-	fixed := 17
+	fixed := 19
 	if withSize {
-		fixed = 26
+		fixed = 28
 	}
 	return min(min(need, 28), max(w-fixed, 8))
 }
 
-// rowLine is the indent, label, phase, timer and size in fixed columns, so the
-// list stays aligned while names come and go.
+// rowLine is the mark column, label, phase, timer and size in fixed columns, so
+// the list stays aligned while names come and go. Marked rows carry the picker's
+// stamp; unmarked rows get the same four columns blank.
 func (m *Model) rowLine(t target, nameW int, withSize bool) string {
 	word, style := m.phaseCell(t)
-	line := "  " + padRight(clip(t.label, nameW), nameW) + " " +
+	mark := "    "
+	if t.user != "" && m.marked[t.user] {
+		mark = okStyle.Render("[x]") + " "
+	}
+	line := mark + padRight(clip(t.label, nameW), nameW) + " " +
 		padRight(style.Render(word), phaseWidth) + " " +
 		padLeft(m.timer(t), 7)
 	if withSize {

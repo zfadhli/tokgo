@@ -13,6 +13,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
 
 	"tokgo/internal/app"
 	"tokgo/internal/boot"
@@ -77,8 +78,12 @@ func key(s string) tea.KeyMsg {
 		return tea.KeyMsg{Type: tea.KeyCtrlP}
 	case "ctrl+f":
 		return tea.KeyMsg{Type: tea.KeyCtrlF}
-	case "ctrl+o":
-		return tea.KeyMsg{Type: tea.KeyCtrlO}
+	case "alt+up":
+		return tea.KeyMsg{Type: tea.KeyUp, Alt: true}
+	case "alt+down":
+		return tea.KeyMsg{Type: tea.KeyDown, Alt: true}
+	case "shift+tab":
+		return tea.KeyMsg{Type: tea.KeyShiftTab}
 	case "ctrl+a":
 		return tea.KeyMsg{Type: tea.KeyCtrlA}
 	case "ctrl+x":
@@ -487,30 +492,43 @@ func TestHistoryRecall(t *testing.T) {
 		t.Fatal("a submitted line must clear the input")
 	}
 
-	m.Update(key("up"))
+	m.Update(key("alt+up"))
 	if got := m.input.Value(); got != "beta" {
-		t.Fatalf("first up = %q, want beta", got)
+		t.Fatalf("first alt+up = %q, want beta", got)
 	}
-	m.Update(key("up"))
+	m.Update(key("alt+up"))
 	if got := m.input.Value(); got != "alpha" {
-		t.Fatalf("second up = %q, want alpha", got)
+		t.Fatalf("second alt+up = %q, want alpha", got)
 	}
-	m.Update(key("down"))
+	m.Update(key("alt+down"))
 	if got := m.input.Value(); got != "beta" {
-		t.Fatalf("first down = %q, want beta", got)
+		t.Fatalf("first alt+down = %q, want beta", got)
 	}
-	m.Update(key("down"))
+	m.Update(key("alt+down"))
 	if got := m.input.Value(); got != "" {
-		t.Fatalf("second down = %q, want empty", got)
+		t.Fatalf("second alt+down = %q, want empty", got)
 	}
 
 	submit(m, "gamma")
 	if m.histPos != len(m.history) {
 		t.Fatalf("submitting must reset the walk: pos %d of %d", m.histPos, len(m.history))
 	}
-	m.Update(key("up"))
+	m.Update(key("alt+up"))
 	if got := m.input.Value(); got != "gamma" {
-		t.Fatalf("up after submit = %q, want gamma", got)
+		t.Fatalf("alt+up after submit = %q, want gamma", got)
+	}
+
+	// Plain up and down walk the pane cursor, not the history.
+	m2 := newModel()
+	m2.list = savedList("alpha", "beta")
+	m2.syncRows()
+	m2.Update(key("up"))
+	if m2.cur != 0 || m2.input.Value() != "" {
+		t.Fatalf("up must move the cursor, not the history: cur %d input %q", m2.cur, m2.input.Value())
+	}
+	m2.Update(key("down"))
+	if m2.cur != 1 || m2.input.Value() != "" {
+		t.Fatalf("down must move the cursor, not the history: cur %d input %q", m2.cur, m2.input.Value())
 	}
 }
 
@@ -791,18 +809,31 @@ func TestSidebarSections(t *testing.T) {
 	if !m.searching {
 		t.Fatal("ctrl+f must focus the search bar")
 	}
-	m.Update(key("down"))
+	m.Update(key("tab"))
 	if m.section != 1 {
-		t.Fatalf("down in search = section %d, want 1", m.section)
+		t.Fatalf("tab in search = section %d, want 1", m.section)
 	}
 	v = m.View()
 	if !strings.Contains(v, "@gamma") || strings.Contains(v, "@alpha") {
 		t.Fatalf("polling pane must show gamma only:\n%s", v)
 	}
-	m.Update(key("down"))
+	m.Update(key("shift+tab"))
+	if m.section != 0 {
+		t.Fatalf("shift+tab from polling = section %d, want 0", m.section)
+	}
+	m.Update(key("shift+tab"))
+	if m.section != 2 {
+		t.Fatalf("shift+tab at idle must wrap to live, got %d", m.section)
+	}
+	m.Update(key("tab"))
+	if m.section != 0 {
+		t.Fatalf("tab at live must wrap to idle, got %d", m.section)
+	}
+	m.Update(key("tab"))
+	m.Update(key("tab"))
 	m.Update(key("enter"))
 	if m.searching || m.section != 2 {
-		t.Fatalf("after down+enter: searching=%v section=%d", m.searching, m.section)
+		t.Fatalf("after tab tab enter: searching=%v section=%d", m.searching, m.section)
 	}
 	if v := m.View(); !strings.Contains(v, "@delta") || strings.Contains(v, "@gamma") {
 		t.Fatalf("live pane must show delta only:\n%s", v)
@@ -833,14 +864,15 @@ func TestSearchFiltersUsers(t *testing.T) {
 
 	m.Update(key("ctrl+f"))
 	m.top = 2
+	m.cur = 2
 	for _, r := range "al" {
 		m.Update(key(string(r)))
 	}
 	if got := m.search.Value(); got != "al" {
 		t.Fatalf("search = %q, want al", got)
 	}
-	if m.top != 0 {
-		t.Fatalf("search edit must reset the scroll, top = %d", m.top)
+	if m.top != 0 || m.cur != 0 {
+		t.Fatalf("search edit must reset the pane, top = %d cur = %d", m.top, m.cur)
 	}
 	if got := m.input.Value(); got != "" {
 		t.Fatalf("search typing leaked into command input: %q", got)
@@ -880,8 +912,8 @@ func TestSearchEmptyMessages(t *testing.T) {
 	}
 	m.Update(key("esc"))
 	m.Update(key("ctrl+f"))
-	m.Update(key("down"))
-	m.Update(key("down"))
+	m.Update(key("tab"))
+	m.Update(key("tab"))
 	if v := m.View(); !strings.Contains(v, "no live targets") {
 		t.Fatalf("missing empty live line:\n%s", v)
 	}
@@ -1773,14 +1805,23 @@ func TestTypingResetsTheCycle(t *testing.T) {
 
 func TestHintLine(t *testing.T) {
 	m := newModel()
-	if got := m.hintLine(); !strings.Contains(got, "/quit exit") {
-		t.Fatalf("the empty input must show the key reminder, got %q", got)
+	got := m.hintLine()
+	for _, want := range []string{"/quit exit", "space mark", "ctrl+d remove", "ctrl+g auto", "alt+up/down history"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("the key reminder is missing %q, got %q", want, got)
+		}
 	}
+
+	m.Update(key("ctrl+f"))
+	if got := m.hintLine(); !strings.Contains(got, "tab/shift+tab group") {
+		t.Fatalf("the search hint is missing the group keys, got %q", got)
+	}
+	m.Update(key("esc"))
 
 	m.list = savedList("alpha")
 	m.syncRows()
 	m.input.SetValue("/st")
-	got := m.hintLine()
+	got = m.hintLine()
 	for _, want := range []string{"tab", "/start"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("hint %q is missing %q", got, want)
@@ -2685,169 +2726,396 @@ func TestPickerTogglesAutostart(t *testing.T) {
 	}
 }
 
-// queueTarget is one row for the poll queue tests: a phase and the time it is
-// due to be checked next, if it has one yet.
-func queueTarget(user string, phase app.Phase, next time.Time) target {
-	return target{user: user, label: statusLabel(user), phase: phase, next: next}
+// paneCell renders the right-pane cell the cursor row must show: the row line
+// reversed across the full pane width, exactly as the view draws it.
+func paneCell(m *Model, i int) string {
+	rows := m.visible()
+	sideW := sideWidth(m.width)
+	rightW := max(m.width-sideW-3, 1)
+	nameW := nameWidth(rows, rightW, rightW >= 60)
+	return cursorStyle.Render(padRight(m.rowLine(rows[i], nameW, rightW >= 60), rightW))
 }
 
-// queueModel is a screen with a run in flight and the given rows.
-func queueModel(rows ...target) *Model {
+// paneUsers is a screen with n saved users in the idle pane, ready for the
+// selection keys.
+func paneUsers(t *testing.T, n int) *Model {
 	m := newModel()
-	m.ctrl = &fakeCtrl{}
-	m.targets = rows
-	m.byName = make(map[string]int, len(rows))
-	for i, t := range rows {
-		m.byName[t.user] = i
+	m.userPath = filepath.Join(t.TempDir(), "targets.txt")
+	for i := range n {
+		m.list = append(m.list, saved{user: fmt.Sprintf("u%02d", i)})
 	}
+	m.syncRows()
 	return m
 }
 
-// TestQueueOrdersByDueTime pins the order rows are reached in: never polled
-// comes first, then the earliest due time.
-func TestQueueOrdersByDueTime(t *testing.T) {
-	m := queueModel(
-		queueTarget("delta", app.PhaseWaiting, queueClock().Add(30*time.Second)),
-		queueTarget("alpha", app.PhaseWaiting, queueClock().Add(90*time.Second)),
-		queueTarget("charlie", app.PhaseQueued, time.Time{}),
-		queueTarget("bravo", app.PhaseResolving, queueClock().Add(12*time.Second)),
-		queueTarget("echo", app.PhaseRecording, time.Time{}),
-	)
-	got := make([]string, 0, 5)
-	for _, row := range m.queued() {
-		got = append(got, row.user)
-	}
-	if want := []string{"charlie", "bravo", "delta", "alpha"}; !slices.Equal(got, want) {
-		t.Fatalf("queue order = %q, want %q", got, want)
-	}
-}
+// TestPaneCursorMovesAndClamps pins cursor movement at both ends and the cursor
+// highlight across the full right pane.
+func TestPaneCursorMovesAndClamps(t *testing.T) {
+	m := paneUsers(t, 30)
+	m.width, m.height = 100, 24
 
-// queueClock is the model clock the queue rows are built against.
-func queueClock() time.Time { return time.Unix(1700000000, 0) }
-
-// TestQueueShowsCheckTimes renders the popup and proves a row carries both the
-// gap to the check and the wall clock it lands on.
-func TestQueueShowsCheckTimes(t *testing.T) {
-	next := queueClock().Add(12 * time.Second)
-	m := queueModel(
-		queueTarget("alpha", app.PhaseWaiting, queueClock().Add(40*time.Second)),
-		queueTarget("bravo", app.PhaseWaiting, next),
-	)
-	m.width, m.height = 90, 24
-	m.openQueue()
-	if m.queue == nil {
-		t.Fatal("/queue must open the popup while a run is in flight")
+	m.Update(key("up"))
+	if m.cur != 0 {
+		t.Fatalf("up at the top = %d, want 0", m.cur)
 	}
-
+	m.Update(key("down"))
+	m.Update(key("down"))
+	if m.cur != 2 {
+		t.Fatalf("down twice = %d, want 2", m.cur)
+	}
+	// The highlight is ANSI, so render both cells under a profile that keeps it.
+	oldProfile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.ANSI)
+	defer lipgloss.SetColorProfile(oldProfile)
 	v := m.View()
-	for _, want := range []string{"in 12s", next.Local().Format("15:04:05")} {
-		if !strings.Contains(v, want) {
-			t.Fatalf("row missing %q:\n%s", want, v)
-		}
+	if !strings.Contains(v, paneCell(m, 2)) {
+		t.Fatalf("the cursor row must render reversed across the pane:\n%s", v)
+	}
+	if strings.Contains(v, paneCell(m, 0)) {
+		t.Fatal("only the cursor row is reversed")
+	}
+	for range 40 {
+		m.Update(key("down"))
+	}
+	if m.cur != 29 {
+		t.Fatalf("down at the end = %d, want the last row 29", m.cur)
+	}
+	if v := m.View(); !strings.Contains(v, "u29") {
+		t.Fatalf("the cursor row must stay on screen:\n%s", v)
+	}
+	for range 40 {
+		m.Update(key("up"))
+	}
+	if m.cur != 0 {
+		t.Fatalf("up at the top = %d, want 0", m.cur)
 	}
 }
 
-// TestQueueNarrowKeepsTheGap proves the gap to the check survives a popup too
-// narrow for the wall clock, and that the clock is dropped whole instead of
-// being clipped into a different time.
-func TestQueueNarrowKeepsTheGap(t *testing.T) {
-	next := queueClock().Add(9*time.Minute + 20*time.Second)
-	m := queueModel(queueTarget("beyondthepress", app.PhaseWaiting, next))
-	m.width, m.height = 46, 16
-	m.openQueue()
+// TestPanePagingKeepsCursorVisible pins the page semantics: a page moves the
+// cursor and the window together, both clamp at the ends, and the cursor row
+// never leaves the window.
+func TestPanePagingKeepsCursorVisible(t *testing.T) {
+	m := paneUsers(t, 30)
+	m.width, m.height = 100, 24
+	page, _, _ := m.budget(100, 24)
 
-	v := m.View()
-	if !strings.Contains(v, "in 9min 20s") {
-		t.Fatalf("narrow row lost the gap:\n%s", v)
+	m.Update(key("pgdown"))
+	if m.cur != page || m.top != page {
+		t.Fatalf("pgdown = cur %d top %d, want %d %d", m.cur, m.top, page, page)
 	}
-	if strings.Contains(v, "03:58") {
-		t.Fatalf("a clipped clock must not render at 46 columns:\n%s", v)
+	m.Update(key("pgup"))
+	if m.cur != 0 || m.top != 0 {
+		t.Fatalf("pgup = cur %d top %d, want 0 0", m.cur, m.top)
+	}
+
+	// Walking the cursor past the window bottom pulls the window down with it.
+	for range page {
+		m.Update(key("down"))
+	}
+	if m.cur != page || m.top != 1 {
+		t.Fatalf("walk = cur %d top %d, want %d 1", m.cur, m.top, page)
+	}
+
+	for range 8 {
+		m.Update(key("pgdown"))
+	}
+	if m.cur != 29 || m.top != 30-page {
+		t.Fatalf("end = cur %d top %d, want 29 %d", m.cur, m.top, 30-page)
+	}
+	m.Update(key("pgup"))
+	if m.cur != 29-page || m.top != 30-2*page {
+		t.Fatalf("back = cur %d top %d, want %d %d", m.cur, m.top, 29-page, 30-2*page)
 	}
 }
 
-// TestQueueCountdownClamps proves a due time already past reads due rather than
-// a negative countdown.
-func TestQueueCountdownClamps(t *testing.T) {
-	m := queueModel(queueTarget("alpha", app.PhaseWaiting, queueClock().Add(-5*time.Second)))
-	m.width, m.height = 90, 24
-	m.openQueue()
-
-	v := m.View()
-	if !strings.Contains(v, "due") {
-		t.Fatalf("a past due time must read due:\n%s", v)
-	}
-	if strings.Contains(v, "in -") {
-		t.Fatalf("a past due time must not count down below zero:\n%s", v)
-	}
-}
-
-// TestQueueNeedsARun proves the popup refuses to open with no run to read.
-func TestQueueNeedsARun(t *testing.T) {
+// TestPaneEnterStartsCursorOrMarks proves enter on an empty input starts the
+// pane selection: the marks when there are any, the cursor row otherwise, and
+// the marks clear after the start.
+func TestPaneEnterStartsCursorOrMarks(t *testing.T) {
 	m := newModel()
-	m.openQueue()
-	if m.queue != nil {
-		t.Fatal("no run in flight must not open the queue")
+	m.userPath = filepath.Join(t.TempDir(), "targets.txt")
+	ctrl := &fakeCtrl{}
+	m.makeRunner = func(config.Config, telegram.Config) controller { return ctrl }
+	m.list = savedList("alpha", "beta", "gamma")
+	m.syncRows()
+
+	m.Update(key("down"))
+	_, cmd := m.Update(key("enter"))
+	if !slices.Equal(m.users, []string{"beta"}) {
+		t.Fatalf("enter must start the cursor row, got %q", m.users)
 	}
-	if !strings.Contains(logText(m), "no run in flight") {
-		t.Fatalf("opening it with no run must warn:\n%s", logText(m))
+	if cmd == nil {
+		t.Fatal("enter must return the run command")
+	}
+
+	// Marks win over the cursor and come back in saved-list order, then the
+	// names only the run holds.
+	m2 := newModel()
+	m2.userPath = filepath.Join(t.TempDir(), "targets.txt")
+	m2.makeRunner = func(config.Config, telegram.Config) controller { return &fakeCtrl{} }
+	m2.list = savedList("beta", "alpha")
+	m2.syncRows()
+	m2.applyStatus(app.Status{User: "gamma", Phase: app.PhaseRecording})
+	m2.marked = map[string]bool{"gamma": true, "alpha": true, "beta": true}
+	m2.Update(key("enter"))
+	if !slices.Equal(m2.users, []string{"beta", "alpha", "gamma"}) {
+		t.Fatalf("marked order = %q, want saved order then the run's own", m2.users)
+	}
+	if len(m2.marked) != 0 {
+		t.Fatalf("enter must clear the marks, got %v", m2.marked)
+	}
+
+	m3 := newModel()
+	m3.Update(key("enter"))
+	if !strings.Contains(logText(m3), "nothing selected") {
+		t.Fatalf("enter on an empty pane must warn:\n%s", logText(m3))
 	}
 }
 
-// TestQueueClosesWithTheRun proves a finished run cannot leave the popup over a
-// run that is gone.
-func TestQueueClosesWithTheRun(t *testing.T) {
-	m := queueModel(queueTarget("alpha", app.PhaseWaiting, queueClock().Add(12*time.Second)))
-	m.openQueue()
-	if m.queue == nil {
-		t.Fatal("the queue must be open first")
+// TestPaneCursorActsOnFilteredRows proves the cursor indexes the filtered rows
+// and enter starts the row the filter leaves on screen.
+func TestPaneCursorActsOnFilteredRows(t *testing.T) {
+	m := newModel()
+	m.userPath = filepath.Join(t.TempDir(), "targets.txt")
+	m.makeRunner = func(config.Config, telegram.Config) controller { return &fakeCtrl{} }
+	m.list = savedList("alpha", "alpine", "beta")
+	m.syncRows()
+
+	m.Update(key("ctrl+f"))
+	for _, r := range "alpin" {
+		m.Update(key(string(r)))
 	}
-	m.Update(runDoneMsg{})
-	if m.queue != nil {
-		t.Fatal("runDoneMsg must close the queue")
+	m.Update(key("enter")) // back to the command line, query kept
+	if got := len(m.visible()); got != 1 {
+		t.Fatalf("filtered rows = %d, want just alpine", got)
+	}
+	m.Update(key("enter"))
+	if !slices.Equal(m.users, []string{"alpine"}) {
+		t.Fatalf("enter must start the filtered cursor row, got %q", m.users)
 	}
 }
 
-// TestQueueEscapeKeepsTheRun pins the rule the picker also holds: closing the
-// popup never stops the run under it.
-func TestQueueEscapeKeepsTheRun(t *testing.T) {
-	m := queueModel(queueTarget("alpha", app.PhaseWaiting, queueClock().Add(12*time.Second)))
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	m.ctx, m.cancel = ctx, cancel
+// TestPaneMarksWithSpaceAndShortcuts proves space marks the cursor row and
+// advances, ctrl+a marks every visible username, ctrl+x clears the marks, and
+// marks survive filter and section edits.
+func TestPaneMarksWithSpaceAndShortcuts(t *testing.T) {
+	m := newModel()
+	m.list = savedList("alpha", "beta", "gamma")
+	m.syncRows()
 
-	m.openQueue()
+	m.Update(key(" "))
+	if !m.marked["alpha"] || m.cur != 1 {
+		t.Fatalf("space = marked %v cur %d, want alpha marked and cur 1", m.marked, m.cur)
+	}
+	m.Update(key(" "))
+	m.Update(key(" "))
+	if !m.marked["gamma"] || m.cur != 2 {
+		t.Fatalf("the last row stays clamped: marked %v cur %d", m.marked, m.cur)
+	}
+	m.Update(key(" ")) // space on the clamped cursor toggles it again
+	if m.marked["gamma"] {
+		t.Fatalf("space must toggle, got %v", m.marked)
+	}
+	m.Update(key("ctrl+a"))
+	if len(m.marked) != 3 {
+		t.Fatalf("ctrl+a = %v, want every visible row", m.marked)
+	}
+	m.Update(key("ctrl+x"))
+	if len(m.marked) != 0 {
+		t.Fatalf("ctrl+x = %v, want no marks", m.marked)
+	}
+
+	// Marks survive filter edits and section changes.
+	m.Update(key("up"))
+	m.Update(key("up"))
+	m.Update(key(" ")) // mark alpha
+	m.Update(key("ctrl+f"))
+	m.Update(key("z"))
 	m.Update(key("esc"))
-	if m.queue != nil {
-		t.Fatal("esc must close the queue")
-	}
-	if m.ctrl == nil || m.finishing || ctx.Err() != nil {
-		t.Fatal("esc in the queue must not touch the run")
+	m.Update(key("right"))
+	m.Update(key("left"))
+	if !m.marked["alpha"] {
+		t.Fatalf("marks must survive filter and section edits: %v", m.marked)
 	}
 }
 
-// TestQueueOverlayFitsTheFrame pins the compositor for the second popup: exactly
-// h lines, none wider than w.
-func TestQueueOverlayFitsTheFrame(t *testing.T) {
-	for _, tc := range []struct{ w, h int }{{90, 24}, {40, 12}, {20, 8}} {
-		t.Run(fmt.Sprintf("%dx%d", tc.w, tc.h), func(t *testing.T) {
-			rows := make([]target, 40)
-			for i := range rows {
-				rows[i] = queueTarget(fmt.Sprintf("user%02d", i), app.PhaseWaiting, queueClock().Add(time.Duration(i)*time.Second))
-			}
-			m := queueModel(rows...)
-			m.width, m.height = tc.w, tc.h
-			m.openQueue()
+// TestPaneRemoveTakesTheSelectionOff proves ctrl+d deletes the marks when there
+// are any and the cursor row otherwise, clamping the pane and dropping the marks
+// with the rows.
+func TestPaneRemoveTakesTheSelectionOff(t *testing.T) {
+	m := newModel()
+	m.userPath = filepath.Join(t.TempDir(), "targets.txt")
+	m.list = savedList("alpha", "beta", "gamma")
+	m.syncRows()
 
-			v := m.View()
-			lines := strings.Split(v, "\n")
-			if len(lines) != tc.h {
-				t.Fatalf("%d lines, want %d\n%s", len(lines), tc.h, v)
-			}
-			for i, line := range lines {
-				if got := lipgloss.Width(line); got > tc.w {
-					t.Fatalf("line %d is %d wide, want <= %d\n%s", i+1, got, tc.w, v)
-				}
-			}
-		})
+	m.Update(key(" "))
+	m.Update(key(" "))
+	m.Update(key("ctrl+d")) // the marks go first
+	if got := names(m.list); !slices.Equal(got, []string{"gamma"}) {
+		t.Fatalf("list = %q, want [gamma]", got)
+	}
+	if got := loadTargets(m.userPath); !slices.Equal(got, savedList("gamma")) {
+		t.Fatalf("saved = %q, want [gamma]", names(got))
+	}
+	if len(m.marked) != 0 {
+		t.Fatalf("removed names keep no mark: %v", m.marked)
+	}
+
+	m.Update(key("ctrl+d")) // no marks left: the cursor row goes
+	if len(m.list) != 0 {
+		t.Fatalf("list = %q, want empty", names(m.list))
+	}
+	if m.cur != 0 {
+		t.Fatalf("cursor = %d, want 0 after the rows shrank", m.cur)
+	}
+
+	m.Update(key("ctrl+d"))
+	if !strings.Contains(logText(m), "nothing selected") {
+		t.Fatalf("ctrl+d on an empty pane must warn:\n%s", logText(m))
+	}
+
+	m2 := newModel()
+	m2.userPath = filepath.Join(t.TempDir(), "targets.txt")
+	m2.list = savedList("alpha", "beta")
+	m2.syncRows()
+	m2.Update(key(" "))
+	submit(m2, "/remove alpha")
+	if len(m2.marked) != 0 {
+		t.Fatalf("/remove must drop the mark with the row: %v", m2.marked)
+	}
+}
+
+// TestPaneTogglesAutostart proves ctrl+g flips the selection in and out of the
+// autostart group without starting monitoring and without losing the marks.
+func TestPaneTogglesAutostart(t *testing.T) {
+	m := newModel()
+	m.userPath = filepath.Join(t.TempDir(), "targets.txt")
+	m.list = savedList("alpha", "beta")
+	m.syncRows()
+
+	m.Update(key("ctrl+g"))
+	if m.ctrl != nil {
+		t.Fatal("ctrl+g must mark without starting monitoring")
+	}
+	if len(m.list) == 0 || !m.list[0].auto {
+		t.Fatalf("cursor row did not join the autostart group: %+v", m.list)
+	}
+	if r, ok := m.byName["alpha"]; !ok || !m.targets[r].auto {
+		t.Fatalf("the table row did not follow the group: %+v", m.targets)
+	}
+	if got := loadTargets(m.userPath); len(got) == 0 || !got[0].auto {
+		t.Fatalf("saved file did not keep the star: %+v", got)
+	}
+
+	m.Update(key(" ")) // mark alpha, cursor moves on
+	m.Update(key("ctrl+g"))
+	if m.list[0].auto {
+		t.Fatal("a second ctrl+g leaves the group")
+	}
+	if !m.marked["alpha"] {
+		t.Fatalf("ctrl+g keeps the marks: %v", m.marked)
+	}
+}
+
+// TestPaneActionsNeedAnEmptyInput proves the selection keys stay textinput
+// editing keys while the command line holds text, and a non-empty enter still
+// submits the command line.
+func TestPaneActionsNeedAnEmptyInput(t *testing.T) {
+	m := newModel()
+	m.userPath = filepath.Join(t.TempDir(), "targets.txt")
+	m.list = savedList("alpha", "beta")
+	m.syncRows()
+
+	m.input.SetValue("ab")
+	m.Update(key(" "))
+	if got := m.input.Value(); got != "ab " {
+		t.Fatalf("space with text must type, input = %q", got)
+	}
+	m.Update(key("ctrl+a"))
+	m.Update(key("ctrl+x"))
+	m.Update(key("ctrl+d"))
+	m.Update(key("ctrl+g"))
+	if len(m.marked) != 0 || !slices.Equal(names(m.list), []string{"alpha", "beta"}) {
+		t.Fatalf("selection actions must not fire with text: marked %v list %q", m.marked, names(m.list))
+	}
+	if strings.Contains(logText(m), "nothing selected") {
+		t.Fatalf("no selection action ran at all:\n%s", logText(m))
+	}
+
+	// Movement keys still walk the cursor while text is present.
+	m.Update(key("down"))
+	if m.cur != 1 {
+		t.Fatalf("down with text = %d, want 1", m.cur)
+	}
+
+	ctrl := &fakeCtrl{}
+	m.makeRunner = func(config.Config, telegram.Config) controller { return ctrl }
+	m.input.SetValue("alpha")
+	_, cmd := m.Update(key("enter"))
+	if cmd == nil || !slices.Equal(m.users, []string{"alpha"}) {
+		t.Fatalf("enter with text must submit: users %q", m.users)
+	}
+}
+
+// TestPaneNoUsernameRows proves the url and room placeholder rows carry no
+// username: space warns instead of marking and the pane selects none of it.
+func TestPaneNoUsernameRows(t *testing.T) {
+	m := newModel()
+	m.seed(config.Config{URL: "https://www.tiktok.com/@x/live"}, nil, m.now)
+	m.section = 1 // the placeholder row sits with the polling group
+
+	m.Update(key(" "))
+	if len(m.marked) != 0 {
+		t.Fatalf("a placeholder row cannot be marked: %v", m.marked)
+	}
+	if !strings.Contains(logText(m), "only usernames can be selected") {
+		t.Fatalf("space must warn:\n%s", logText(m))
+	}
+	if m.cur != 0 {
+		t.Fatalf("the cursor stays put, got %d", m.cur)
+	}
+	m.Update(key("enter"))
+	if !strings.Contains(logText(m), "nothing selected") {
+		t.Fatalf("enter must select none of it:\n%s", logText(m))
+	}
+	m.Update(key("ctrl+a"))
+	if len(m.marked) != 0 {
+		t.Fatalf("ctrl+a must skip it: %v", m.marked)
+	}
+}
+
+// TestPaneSectionSwitchResetsTheCursor proves a section change resets the pane
+// and the search bar wraps through the groups with tab and shift+tab.
+func TestPaneSectionSwitchResetsTheCursor(t *testing.T) {
+	m := newModel()
+	m.list = savedList("alpha", "beta", "gamma")
+	m.syncRows()
+	m.applyStatus(app.Status{User: "delta", Phase: app.PhaseWaiting})
+
+	m.Update(key("down"))
+	m.Update(key("down"))
+	if m.cur != 2 {
+		t.Fatalf("cur = %d, want 2", m.cur)
+	}
+	m.Update(key("right")) // empty input section switch
+	if m.section != 1 || m.cur != 0 || m.top != 0 {
+		t.Fatalf("section switch = section %d cur %d top %d, want 1 0 0", m.section, m.cur, m.top)
+	}
+
+	m.Update(key("ctrl+f"))
+	m.Update(key("shift+tab"))
+	if m.section != 0 {
+		t.Fatalf("shift+tab from polling = %d, want 0", m.section)
+	}
+	m.Update(key("shift+tab"))
+	if m.section != 2 {
+		t.Fatalf("shift+tab at idle must wrap to live, got %d", m.section)
+	}
+	m.Update(key("tab"))
+	if m.section != 0 {
+		t.Fatalf("tab at live must wrap to idle, got %d", m.section)
+	}
+	if m.cur != 0 || m.top != 0 {
+		t.Fatalf("the wrap must reset the pane: cur %d top %d", m.cur, m.top)
 	}
 }

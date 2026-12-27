@@ -424,7 +424,7 @@ func TestCompRender(t *testing.T) {
 	cmds := newModel()
 	typeText(cmds, "/")
 	rows := cmds.compView(80)
-	if len(rows) != compRows+1 || !strings.Contains(rows[len(rows)-1], "(1/20)") {
+	if len(rows) != compRows+1 || !strings.Contains(rows[len(rows)-1], "(1/19)") {
 		t.Fatalf("command rows = %q", rows)
 	}
 
@@ -484,7 +484,7 @@ func TestCompCompactFrameCommands(t *testing.T) {
 	if !strings.Contains(v, "→ /add") {
 		t.Fatalf("selected /add row must stay visible:\n%s", v)
 	}
-	if !strings.Contains(v, "(1/20)") {
+	if !strings.Contains(v, "(1/19)") {
 		t.Fatalf("overflow row must stay accurate:\n%s", v)
 	}
 	if got := rangeLabels(0, 1, 30); len(got) == 0 || got[0] != "1-1 of 30 ▾" {
@@ -572,11 +572,11 @@ func TestCompClosedKeysKeepTheirMeaning(t *testing.T) {
 		t.Fatal("the dropdown must start closed")
 	}
 	submit(m, "alpha")
-	m.Update(key("up"))
+	m.Update(key("alt+up"))
 	if m.input.Value() != "alpha" {
-		t.Fatalf("up = %q, want the history line", m.input.Value())
+		t.Fatalf("alt+up = %q, want the history line", m.input.Value())
 	}
-	m.Update(key("down"))
+	m.Update(key("alt+down"))
 	if m.input.Value() != "" {
 		t.Fatalf("down = %q, want empty", m.input.Value())
 	}
